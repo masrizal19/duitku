@@ -1,229 +1,106 @@
-# DUITKU — Fullstack Personal Finance App (Supabase Edition)
+# DUITKU — Fullstack Personal Finance App (Firebase Auth + Supabase PostgreSQL)
 
-Aplikasi manajemen keuangan pribadi modern full-stack yang menggunakan **Supabase PostgreSQL** sebagai satu-satunya database transaksi, dilengkapi dengan **Row-Level Security (RLS)** dan autentikasi bawaan Supabase.
+Aplikasi manajemen keuangan pribadi full-stack yang menggunakan **Firebase Authentication** sebagai sistem autentikasi pengguna dan **Supabase PostgreSQL** sebagai satu-satunya database transaksi melalui **Supabase Third-Party Authentication** serta **Row-Level Security (RLS)**.
 
----
-
-## 🚀 Konfigurasi Sederhana
-
-Aplikasi ini hanya membutuhkan **dua environment variable frontend**:
-- `VITE_SUPABASE_URL`: URL project Supabase Anda (contoh: `https://xyzcompany.supabase.co`)
-- `VITE_SUPABASE_ANON_KEY`: Kunci publik anonim Supabase
-
-> ⚠️ **PENTING**: Jangan pernah menaruh `SUPABASE_SERVICE_ROLE_KEY` di frontend atau di variabel dengan awalan `VITE_`.
+> **Catatan Arsitektur**: Cloud Firestore **tidak digunakan** untuk menyimpan data keuangan DUITKU. Seluruh data (`profiles`, `wallets`, `categories`, `transactions`, `debts`, `debt_payments`, `bills`, `budgets`) tersimpan di Supabase PostgreSQL.
 
 ---
 
-## 📋 Struktur Tabel Database Supabase
+## 🔐 Arsitektur Autentikasi & Database
 
-Seluruh skema database telah disiapkan dalam file `supabase/schema.sql` yang mencakup:
-
-1. **`profiles`**:
-   - `id` (uuid, primary key, terhubung ke `auth.users(id)`)
-   - `email`, `name`, `avatar`, `settings` (jsonb)
-2. **`wallets`**:
-   - `id` (uuid, primary key)
-   - `user_id` (uuid, foreign key ke `auth.users(id)`)
-   - `name`, `type` (`Bank`, `E-Wallet`, `Tunai`), `note`, `initial_balance`, `is_priority`
-3. **`categories`**:
-   - `id` (uuid, primary key)
-   - `user_id` (uuid, foreign key ke `auth.users(id)`)
-   - `name`, `type` (`in`, `out`), `budget`, `icon`
-4. **`transactions`**:
-   - `id` (uuid, primary key)
-   - `user_id` (uuid, foreign key ke `auth.users(id)`)
-   - `wallet_id` (uuid, foreign key ke `wallets(id)`)
-   - `category_name`, `type` (`in`, `out`), `amount`, `title`, `date`, `time`, `receipt_url`
-5. **`debts`**:
-   - `id` (uuid, primary key)
-   - `user_id` (uuid, foreign key ke `auth.users(id)`)
-   - `person`, `note`, `amount`, `type` (`utang`, `piutang`), `due_date`, `is_paid`
-6. **`bills`**:
-   - `id` (uuid, primary key)
-   - `user_id` (uuid, foreign key ke `auth.users(id)`)
-   - `title`, `amount`, `due_date`, `is_paid`, `paid_at`
-7. **`budgets`**:
-   - `id` (uuid, primary key)
-   - `user_id` (uuid, foreign key ke `auth.users(id)`)
-   - `category_name`, `month`, `amount`
+1. **Firebase Authentication (`peaceful-velocity-sv0ns`)**:
+   - Registrasi Email & Kata Sandi (`createUserWithEmailAndPassword`) + verifikasi email (`sendEmailVerification`).
+   - Akun email/password yang belum memverifikasi email diblokir otomatis dari dashboard hingga klik tautan verifikasi.
+   - Login Google Sign-In (`signInWithPopup`).
+   - Reset kata sandi (`sendPasswordResetEmail`, `verifyPasswordResetCode`, `confirmPasswordReset` pada `/reset-password`).
+   - Session listener (`onAuthStateChanged`) dengan identitas pengguna berupa **Firebase UID (`TEXT`)**.
+2. **Supabase PostgreSQL + Third-Party Auth**:
+   - Supabase JS SDK mengirim JWT Firebase melalui opsi `accessToken: () => auth.currentUser?.getIdToken() ?? null`.
+   - RLS di PostgreSQL menggunakan fungsi `public.firebase_uid()` (`auth.jwt() ->> 'sub'`) karena Firebase UID berbentuk string alfanumerik (`TEXT`), bukan UUID.
+   - Supabase mewajibkan JWT Firebase memiliki custom claim `{ "role": "authenticated" }`, yang disediakan oleh backend `/api/auth/sync-claims` (Express + `firebase-admin`) atau Firebase Auth Blocking Functions (`supabase/firebase-blocking-function.ts`).
 
 ---
 
-## 🔒 Row Level Security (RLS)
+## ⚙️ Variabel Lingkungan (Environment Variables)
 
-Setiap tabel diaktifkan RLS (`ALTER TABLE ... ENABLE ROW LEVEL SECURITY`) dengan policy standar:
-```sql
-CREATE POLICY "Users can manage own wallets" ON public.wallets
-FOR ALL USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
-```
-Setiap pengguna yang login hanya dapat melihat, menambah, mengubah, dan menghapus datanya sendiri berdasarkan `auth.uid()`.
+Salin `.env.example` menjadi `.env` untuk pengembangan lokal:
 
----
+### Frontend (Boleh diawali `VITE_`)
+- `VITE_SUPABASE_URL`: URL project Supabase Anda (contoh: `https://xyzcompany.supabase.co`).
+- `VITE_SUPABASE_ANON_KEY`: Publishable / Anon key Supabase.
+- `VITE_FIREBASE_CLAIMS_API_URL` *(opsional)*: URL backend Express tempat endpoint `/api/auth/sync-claims` berjalan jika frontend di-host terpisah (misal GitHub Pages).
 
-## 🛠️ Petunjuk Konfigurasi Langkah Demi Langkah
+### Backend Server-Side Only (`server.ts` — **JANGAN PERNAH** diawali `VITE_`)
+- `FIREBASE_PROJECT_ID`: ID project Firebase (`peaceful-velocity-sv0ns`).
+- `FIREBASE_CLIENT_EMAIL`: Email service account Firebase Admin SDK.
+- `FIREBASE_PRIVATE_KEY`: Private key service account Firebase Admin SDK.
+- *(Alternatif)* `FIREBASE_SERVICE_ACCOUNT_JSON`: JSON service account dalam satu string.
 
-### 1. Buat Project di Supabase
-1. Buka [Supabase Dashboard](https://supabase.com/) dan buat project baru.
-2. Buka menu **Settings** > **API**.
-3. Salin **Project URL** dan **anon public key**.
-
-### 2. Eksekusi Skrip SQL di Supabase
-1. Pada menu dashboard Supabase di sebelah kiri, klik **SQL Editor**.
-2. Klik **New query**.
-3. Buka file `supabase/schema.sql` di repository ini, salin seluruh kodenya, dan tempelkan ke SQL Editor Supabase.
-4. Klik tombol **Run** (atau `Ctrl+Enter`).
-5. Seluruh tabel, indeks, RLS policy, serta trigger otomatis pembuat data awal (`handle_new_user`) akan langsung aktif.
-
-### 3. Buat File `.env`
-Buat atau salin file `.env.example` menjadi `.env` di direktori utama:
-```ini
-VITE_SUPABASE_URL="https://your-project-id.supabase.co"
-VITE_SUPABASE_ANON_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-```
+> ⚠️ **PENTING**: Jangan pernah menaruh `SUPABASE_SERVICE_ROLE_KEY`, `FIREBASE_PRIVATE_KEY`, atau `FIREBASE_SERVICE_ACCOUNT_JSON` ke frontend atau variabel dengan awalan `VITE_`.
 
 ---
 
-## 🏃 Menjalankan Aplikasi
+## 📋 Struktur Tabel Database Supabase (Firebase UID)
 
-Jalankan perintah berikut:
+Skema lengkap tersedia di `supabase/schema.sql`, serta skrip migrasi non-destruktif dari `auth.users` UUID ke Firebase UID `TEXT` tersedia di `supabase/migrations/20261113_firebase_uid_migration.sql`:
+
+1. **`profiles`**: `id` (`text` PK = Firebase UID), `email`, `full_name`, `avatar_url`, `created_at`, `updated_at`
+2. **`wallets`**: `id` (`uuid` PK), `user_id` (`text`, default `public.firebase_uid()`), `name`, `type` (`Bank`, `E-Wallet`, `Tunai`), `note`, `initial_balance`, `is_priority`
+3. **`categories`**: `id` (`uuid` PK), `user_id` (`text`), `name`, `type` (`in`, `out`), `budget`, `icon`
+4. **`transactions`**: `id` (`uuid` PK), `user_id` (`text`), `wallet_id` (`uuid`), `category_name`, `type` (`in`, `out`), `amount`, `title`, `date`, `time`, `receipt_url`, `debt_id`
+5. **`debts`**: `id` (`uuid` PK), `user_id` (`text`), `person`, `note`, `amount`, `type` (`utang`, `piutang`), `due_date`, `is_paid`
+6. **`debt_payments`**: `id` (`uuid` PK), `user_id` (`text`), `debt_id` (`uuid`), `wallet_id` (`uuid`), `amount`, `payment_date`, `note`, `transaction_id`
+7. **`bills`**: `id` (`uuid` PK), `user_id` (`text`), `title`, `amount`, `due_date`, `is_paid`, `paid_at`
+8. **`budgets`**: `id` (`uuid` PK), `user_id` (`text`), `category_name`, `month`, `amount`
+
+---
+
+## 🛠️ Langkah Setup Manual Firebase & Supabase (Wajib untuk Production)
+
+### 1. Konfigurasi Firebase Console (`peaceful-velocity-sv0ns`)
+1. Buka **Firebase Console** -> pilih project `peaceful-velocity-sv0ns`.
+2. Masuk ke **Authentication** > **Sign-in method**:
+   - Aktifkan provider **Email/Password**.
+   - Aktifkan provider **Google** (isi support email).
+3. Masuk ke **Authentication** > **Settings** > **Authorized domains**:
+   - Tambahkan `duitku.mkverse.my.id` (dan `localhost` untuk development).
+4. Untuk custom claim `role: 'authenticated'`:
+   - **Opsi A (Express Server / Cloud Run)**: Unduh Service Account Key dari **Project Settings > Service accounts**, lalu pasang `FIREBASE_CLIENT_EMAIL` & `FIREBASE_PRIVATE_KEY` (atau `FIREBASE_SERVICE_ACCOUNT_JSON`) pada environment server `server.ts`.
+   - **Opsi B (Static GitHub Pages / Serverless)**: Gunakan **Firebase Auth Blocking Functions** (`beforeUserCreated` & `beforeUserSignedIn`) menggunakan referensi di `supabase/firebase-blocking-function.ts`.
+
+### 2. Konfigurasi Supabase Dashboard
+1. Masuk ke **Authentication** > **Sign In / Providers** (atau **Third-Party Auth**).
+2. Klik **Add provider** -> pilih **Firebase Auth**.
+3. Masukkan Firebase Project ID: `peaceful-velocity-sv0ns` lalu simpan.
+4. Buka **SQL Editor**:
+   - Jika database **sudah memiliki tabel & data lama**, jalankan seluruh isi `supabase/migrations/20261113_firebase_uid_migration.sql` (non-destruktif, tidak menghapus data lama).
+   - Jika database **masih kosong**, jalankan seluruh isi `supabase/schema.sql`.
+
+---
+
+## 🏃 Menjalankan Aplikasi Secara Lokal
+
 ```bash
-npm run dev
+bun install --frozen-lockfile
+bun run dev
 ```
-Akses aplikasi melalui browser di `http://localhost:3000`.
+Akses aplikasi di `http://localhost:3000`. Endpoint status backend tersedia di `GET /api/status`, dan sinkronisasi custom claim tersedia di `POST /api/auth/sync-claims`.
 
 ---
 
-## 🧪 Cara Menguji Koneksi Database
+## ⚙️ Sistem CI/CD & Deployment (GitHub Actions -> GitHub Pages)
 
-1. **Indikator Status di Halaman Masuk**:
-   - Di bagian kanan atas kartu login/daftar, terdapat indikator status:
-     - 🟢 `● Supabase Active`: Menandakan konfigurasi `.env` terdeteksi.
-     - 🟡 `● Demo Mode`: Menandakan `.env` belum diisi.
-2. **Indikator & Pengujian di Menu Pengaturan**:
-   - Masuk ke aplikasi, lalu buka tab **Pengaturan**.
-   - Pada kartu **Status Database Supabase**, klik tombol **Cek Ulang** (`history` icon).
-   - Sistem akan melakukan query ping ke tabel `profiles`. Jika berhasil, status akan menampilkan:
-     `● Terhubung` dengan pesan `Koneksi Supabase PostgreSQL aktif dan terhubung`.
-3. **Uji Operasi CRUD**:
-   - **Tambah Transaksi**: Masuk ke menu **Catat**, masukkan nominal pengeluaran dan simpan. Buka Supabase Table Editor pada tabel `transactions` untuk memastikan data tersimpan langsung di server database.
-   - **Tambah Dompet**: Buka menu **Dompet**, klik **Tambah dompet baru**, isi nama dan saldo awal. Data akan tersimpan di tabel `wallets`.
-   - **Cicilan Utang**: Buka menu **Utang-Piutang**, klik **Bayar / Cicil**. Transaksi mutasi dan pembayaran cicilan akan tercatat otomatis.
-
----
-
-## ⚙️ Sistem CI/CD (GitHub Actions)
-
-Repositori ini telah dilengkapi dengan 4 pipeline otomatis di `.github/workflows/`:
+Repositori `masrizal19/duitku` dilengkapi 4 workflow di `.github/workflows/`:
 
 | Workflow | File | Trigger | Tujuan |
 | :--- | :--- | :--- | :--- |
-| **CI Validation** | `.github/workflows/ci.yml` | `push` ke `main`, `pull_request` ke `main` | Linting (`tsc --noEmit`), type checking, test, dan uji production build menggunakan Bun. |
-| **Web Deployment** | `.github/workflows/deploy-web.yml` | `push` ke `main`, `workflow_dispatch` | Build web bundle production menggunakan Bun dan deploy otomatis ke GitHub Pages (`duitku.mkverse.my.id`). |
-| **Android Build** | `.github/workflows/build-android.yml` | `push` (jika `android/**` berubah), `workflow_dispatch` | Build APK Debug dan Release App Bundle (.aab) menggunakan Capacitor & Gradle wrapper. |
-| **Release Publisher** | `.github/workflows/release.yml` | `push` tag `v*.*.*`, `workflow_dispatch` | Publikasi GitHub Release, pembuatan changelog, dan melampirkan file bundle web & APK/AAB. |
+| **CI Validation** | `.github/workflows/ci.yml` | `push` & `pull_request` ke `main` | Type checking (`tsc --noEmit`), build production, verifikasi `dist/`. |
+| **Web Deployment** | `.github/workflows/deploy-web.yml` | `push` ke `main`, `workflow_dispatch` | Build menggunakan Bun & deploy ke GitHub Pages (`duitku.mkverse.my.id`). |
+| **Android Build** | `.github/workflows/build-android.yml` | `push` (`android/**`), `workflow_dispatch` | Build APK/AAB menggunakan Capacitor & Gradle. |
+| **Release Publisher** | `.github/workflows/release.yml` | `push` tag `v*.*.*`, `workflow_dispatch` | Buat GitHub Release + artefak bundle. |
 
----
-
-## 🔐 Konfigurasi GitHub Secrets
-
-Buka repositori Anda di GitHub: **`masrizal19/duitku`** > **Settings** > **Secrets and variables** > **Actions** > **New repository secret**.
-
-### 1. Wajib (Database & Autentikasi Frontend)
-* `VITE_SUPABASE_URL`: URL project Supabase Anda (misal `https://xyzcompany.supabase.co`).
-* `VITE_SUPABASE_ANON_KEY`: Kunci publik anonim Supabase (bukan `SERVICE_ROLE_KEY`).
-
-### 2. Opsional untuk Penandatanganan Rilis Android (Signing APK & AAB)
-* `ANDROID_KEYSTORE_BASE64`: File keystore Android Anda yang di-encode ke base64 (`base64 -w 0 release.keystore`).
-* `ANDROID_KEYSTORE_PASSWORD`: Password keystore.
-* `ANDROID_KEY_ALIAS`: Alias key penandatangan.
-* `ANDROID_KEY_PASSWORD`: Password key penandatangan.
-
----
-
-## 🚀 Panduan Penggunaan Workflow
-
-### 1. Cara Mengaktifkan GitHub Actions
-1. Masuk ke tab **Actions** di repositori GitHub `masrizal19/duitku`.
-2. Jika ada notifikasi "Workflows aren't being run on this repository", klik tombol hijau **I understand my workflows, go ahead and enable them**.
-3. Pastikan branch default Anda adalah `main`. Setiap `git push origin main` akan otomatis menjalankan workflow CI dan Web Deployment.
-
-### 2. Cara Melakukan Deployment Web (GitHub Pages)
-1. Buka **Settings** > **Pages** di repositori `masrizal19/duitku`.
-2. Pada bagian **Build and deployment**, pastikan **Source** diset ke **GitHub Actions**.
-3. Pastikan **Custom domain** terisi `duitku.mkverse.my.id` dengan DNS check berhasil dan **Enforce HTTPS** aktif.
-4. File `public/CNAME` otomatis disalin menjadi `dist/CNAME` saat build (`bun run build`) dengan `base: '/'` di `vite.config.ts`.
-5. Setiap push ke branch `main` (atau menjalankan **Run workflow** manual pada workflow **Deploy DUITKU to GitHub Pages**) akan membangun dan mempublikasikan situs langsung ke `https://duitku.mkverse.my.id`.
-
-### 3. Persiapan & Pembangunan Aplikasi Android (Mobile)
-
-Aplikasi DUITKU dirancang dengan UI mobile-first yang sangat responsif, navigasi bottom bar, touch gesture, dan layout adaptive.
-
-Untuk mengubahnya menjadi aplikasi native Android menggunakan **Capacitor**:
-
-#### Langkah Inisialisasi Lokal (Satu Kali Saja):
-```bash
-# 1. Install dependensi Capacitor
-bun add @capacitor/core @capacitor/android
-bun add -D @capacitor/cli
-
-# 2. Inisialisasi proyek Capacitor
-bunx cap init "DUITKU" "id.duitku.app" --web-dir dist
-
-# 3. Tambahkan platform Android
-bun run build
-bunx cap add android
-
-# 4. Commit dan push ke repository GitHub
-git add android capacitor.config.ts package.json bun.lock
-git commit -m "feat(mobile): inisialisasi Capacitor Android platform"
-git push origin main
-```
-
-#### Cara Membangun APK dan AAB di GitHub Actions:
-1. Buka tab **Actions** di GitHub.
-2. Pilih workflow **DUITKU Android Build** di bilah sisi kiri.
-3. Klik tombol **Run workflow**.
-4. Pilih `Build Type`:
-   - `debug`: Membangun file `app-debug.apk` untuk langsung di-install dan diuji pada perangkat Android atau emulator.
-   - `release` / `all`: Membangun file Android App Bundle (`.aab`) dan APK release (memerlukan secret keystore).
-5. Klik **Run workflow**.
-
-### 4. Cara Mengunduh Hasil Build (Artifacts)
-1. Buka tab **Actions** di repositori GitHub Anda.
-2. Klik nama workflow run yang sudah selesai (bercentang hijau).
-3. Gulir ke bagian paling bawah ke bagian **Artifacts**.
-4. Klik pada nama artifact yang ingin diunduh:
-   - `duitku-debug-apk`: File APK Android untuk pengujian langsung di HP.
-   - `duitku-release-bundle`: File `.aab` untuk upload ke Google Play Console.
-   - `duitku-web-build` / `github-pages`: File web bundle siap deploy.
-
-### 5. Cara Merilis Versi Baru (GitHub Release)
-Untuk merilis versi resmi baru (misalnya `v1.0.0`):
-```bash
-# Buat tag versi di terminal lokal Anda
-git tag -a v1.0.0 -m "Release DUITKU versi 1.0.0"
-
-# Push tag ke GitHub
-git push origin v1.0.0
-```
-Workflow `.github/workflows/release.yml` akan langsung:
-1. Memvalidasi kode (`tsc --noEmit`).
-2. Melakukan production build.
-3. Mengompres paket web menjadi `duitku-web-v1.0.0.zip`.
-4. Menyertakan APK/AAB jika tersedia.
-5. Membuat rilis publik di halaman **Releases** GitHub dengan changelog otomatis.
-
----
-
-## 🔧 Panduan Mengatasi Kegagalan Workflow (Troubleshooting)
-
-1. **Build Gagal karena Type Checking (`tsc --noEmit`)**:
-   - Jalankan `bun run lint` di lokal sebelum commit.
-   - Pastikan tidak ada tipe data atau import yang tidak ditemukan.
-2. **Variabel Supabase Tidak Terbaca saat Runtime**:
-   - Pastikan nama secret di GitHub Settings tepat bernama `VITE_SUPABASE_URL` dan `VITE_SUPABASE_ANON_KEY` (huruf kapital dan diawali `VITE_`).
-3. **Android Build Menginformasikan "Capacitor Android Not Initialized"**:
-   - Ini adalah perilaku proteksi yang valid karena folder `android/` belum di-commit ke Git. Ikuti panduan inisialisasi Capacitor di atas, lalu push folder `android/` ke repositori.
-4. **Error Permission pada Gradle Wrapper**:
-   - Workflow telah menyertakan perintah `chmod +x android/gradlew` otomatis untuk mencegah permission denied di runner Linux.
-
+### GitHub Repository Secrets Wajib
+Buka **Settings > Secrets and variables > Actions**:
+- `VITE_SUPABASE_URL`
+- `VITE_SUPABASE_ANON_KEY`
+- *(Opsional untuk Android)* `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`

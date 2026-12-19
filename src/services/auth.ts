@@ -1,25 +1,37 @@
-// DUITKU - Supabase Authentication Service
-// Menggunakan Supabase Auth asli secara penuh (tanpa Demo Mode atau akun lokal)
+// DUITKU - Firebase Authentication Service
+// Seluruh autentikasi menggunakan Firebase Auth, terintegrasi ke Supabase Third-Party Auth
 
-import { Session, User } from '@supabase/supabase-js';
-import { getSupabaseClient, supabase } from '../lib/supabase';
+import {
+  User,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  sendEmailVerification,
+  sendPasswordResetEmail as firebaseSendPasswordResetEmail,
+  verifyPasswordResetCode,
+  confirmPasswordReset,
+  updatePassword as firebaseUpdatePassword,
+  updateProfile as firebaseUpdateProfile,
+  signOut as firebaseSignOut,
+  onAuthStateChanged,
+} from 'firebase/auth';
+import { auth, getFirebaseAuth, googleProvider } from '../lib/firebase';
 
 export interface AuthUserInfo {
   uid: string;
   email: string;
   displayName: string;
   photoURL: string | null;
+  emailVerified: boolean;
 }
 
 export interface SignUpResult {
   user: AuthUserInfo;
-  session: Session | null;
   requiresEmailConfirmation: boolean;
 }
 
 export interface SignInResult {
   user: AuthUserInfo;
-  session: Session;
 }
 
 function getAppBaseUrl(): string {
@@ -33,79 +45,138 @@ function getAppBaseUrl(): string {
   return configuredAppUrl || 'https://duitku.mkverse.my.id';
 }
 
+export function isPasswordUser(user: User): boolean {
+  return user.providerData.some((p) => p.providerId === 'password');
+}
+
+export function isUserVerifiedForAccess(user: User): boolean {
+  if (user.emailVerified) return true;
+  // Akun email/password wajib verifikasi email terlebih dahulu
+  return !isPasswordUser(user);
+}
+
 export function isPasswordRecoveryUrl(): boolean {
   if (typeof window === 'undefined') return false;
   const normalizedPath = window.location.pathname.replace(/\/+$/, '');
-  const hash = window.location.hash || '';
   const searchParams = new URLSearchParams(window.location.search);
+  const mode = searchParams.get('mode');
+  const oobCode = searchParams.get('oobCode');
 
   return (
     normalizedPath === '/reset-password' ||
-    hash.includes('type=recovery') ||
-    hash.startsWith('#reset-password') ||
-    searchParams.get('type') === 'recovery'
+    (mode === 'resetPassword' && Boolean(oobCode))
   );
 }
 
-function mapSupabaseUser(user: User): AuthUserInfo {
+function mapFirebaseUser(user: User): AuthUserInfo {
   const email = (user.email || '').trim().toLowerCase();
   const displayName =
-    user.user_metadata?.full_name ||
-    user.user_metadata?.name ||
+    user.displayName ||
     (email ? email.split('@')[0] : 'Pengguna DUITKU');
 
   return {
-    uid: user.id,
+    uid: user.uid,
     email,
     displayName: String(displayName).trim(),
-    photoURL: user.user_metadata?.avatar_url || null,
+    photoURL: user.photoURL || null,
+    emailVerified: user.emailVerified,
   };
 }
 
-export const authService = {
-  // Sign in dengan Google via Supabase OAuth
-  async signInWithGoogle(): Promise<void> {
-    const client = getSupabaseClient();
-    const { error } = await client.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: getAppBaseUrl(),
+function getClaimsSyncEndpoint(): string | null {
+  const explicitUrl = (import.meta.env.VITE_FIREBASE_CLAIMS_API_URL || '').trim().replace(/\/+$/, '');
+  if (explicitUrl) {
+    return `${explicitUrl}/api/auth/sync-claims`;
+  }
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    // Ketika berjalan bersama Express server (localhost atau Cloud Run / Node host)
+    if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app')) {
+      return '/api/auth/sync-claims';
+    }
+  }
+  return null;
+}
+
+/**
+ * Memastikan Firebase ID Token memiliki custom claim { role: 'authenticated' }
+ * yang diperlukan oleh Supabase Third-Party Authentication & RLS.
+ */
+export async function ensureAuthenticatedRoleClaim(user: User): Promise<void> {
+  const tokenResult = await user.getIdTokenResult();
+  if (tokenResult.claims?.role === 'authenticated') {
+    return;
+  }
+
+  const endpoint = getClaimsSyncEndpoint();
+  if (!endpoint) {
+    return;
+  }
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tokenResult.token}`,
+        'Content-Type': 'application/json',
       },
     });
 
-    if (error) throw error;
+    if (res.ok) {
+      const payload = await res.json().catch(() => null);
+      if (payload?.ok) {
+        // Force refresh token agar custom claim { role: 'authenticated' } langsung aktif di JWT
+        await user.getIdToken(true);
+      }
+    }
+  } catch {
+    // Jika backend claims endpoint tidak terjangkau pada static host, lanjutkan dengan token saat ini
+  }
+}
+
+export const authService = {
+  // Sign in dengan Google via Firebase signInWithPopup
+  async signInWithGoogle(): Promise<SignInResult> {
+    const firebaseAuth = getFirebaseAuth();
+    const credential = await signInWithPopup(firebaseAuth, googleProvider);
+    await ensureAuthenticatedRoleClaim(credential.user);
+
+    return {
+      user: mapFirebaseUser(credential.user),
+    };
   },
 
-  // Sign in dengan Email & Password via Supabase Auth (tanpa mengubah password)
+  // Sign in dengan Email & Password via Firebase Auth (blokir jika email belum diverifikasi)
   async signInWithEmail(email: string, password: string): Promise<SignInResult> {
-    const client = getSupabaseClient();
+    const firebaseAuth = getFirebaseAuth();
     const cleanEmail = email.trim().toLowerCase();
 
     if (!cleanEmail || !password) {
       throw new Error('Isi email dan kata sandi.');
     }
 
-    const { data, error } = await client.auth.signInWithPassword({
-      email: cleanEmail,
-      password,
-    });
+    const credential = await signInWithEmailAndPassword(firebaseAuth, cleanEmail, password);
+    await credential.user.reload();
 
-    if (error) throw error;
-    if (!data.user || !data.session) {
-      throw new Error(
-        'Sesi autentikasi tidak tersedia. Pastikan email sudah diverifikasi lalu coba masuk kembali.'
+    if (!isUserVerifiedForAccess(credential.user)) {
+      await firebaseSignOut(firebaseAuth);
+      const err: any = new Error(
+        'Email Anda belum diverifikasi. Silakan buka kotak masuk email Anda (termasuk folder Spam) dan klik tautan verifikasi sebelum masuk.'
       );
+      err.code = 'auth/email-not-verified';
+      throw err;
     }
 
+    await ensureAuthenticatedRoleClaim(credential.user);
+
     return {
-      user: mapSupabaseUser(data.user),
-      session: data.session,
+      user: mapFirebaseUser(credential.user),
     };
   },
 
-  // Sign up dengan Email, Password, dan Nama Lengkap via Supabase Auth
+  // Sign up dengan Email, Password, Nama Lengkap & sendEmailVerification
   async signUpWithEmail(name: string, email: string, password: string): Promise<SignUpResult> {
-    const client = getSupabaseClient();
+    const firebaseAuth = getFirebaseAuth();
     const cleanEmail = email.trim().toLowerCase();
     const cleanName = name.trim();
 
@@ -119,39 +190,56 @@ export const authService = {
       throw new Error('Kata sandi minimal 6 karakter.');
     }
 
-    const { data, error } = await client.auth.signUp({
-      email: cleanEmail,
-      password,
-      options: {
-        emailRedirectTo: getAppBaseUrl(),
-        data: {
-          full_name: cleanName,
-          name: cleanName,
-        },
-      },
+    const credential = await createUserWithEmailAndPassword(firebaseAuth, cleanEmail, password);
+    await firebaseUpdateProfile(credential.user, {
+      displayName: cleanName,
     });
 
-    if (error) throw error;
-    if (!data.user) {
-      throw new Error('Pendaftaran gagal: Supabase tidak mengembalikan data akun.');
-    }
+    await sendEmailVerification(credential.user, {
+      url: getAppBaseUrl(),
+    });
 
-    if (Array.isArray(data.user.identities) && data.user.identities.length === 0) {
-      throw new Error('Email ini sudah terdaftar di Supabase. Silakan masuk atau periksa email Anda.');
-    }
+    const mappedUser = mapFirebaseUser(credential.user);
 
-    const requiresEmailConfirmation = !data.session;
+    // Keluarkan sesi sementara agar akun yang belum diverifikasi tidak dapat masuk ke dashboard
+    if (!credential.user.emailVerified) {
+      await firebaseSignOut(firebaseAuth);
+    }
 
     return {
-      user: mapSupabaseUser(data.user),
-      session: data.session,
-      requiresEmailConfirmation,
+      user: {
+        ...mappedUser,
+        displayName: cleanName,
+      },
+      requiresEmailConfirmation: !mappedUser.emailVerified,
     };
   },
 
-  // Kirim email reset kata sandi via Supabase Auth
+  // Kirim ulang email verifikasi untuk akun yang belum terverifikasi
+  async resendVerificationEmail(email: string, password: string): Promise<void> {
+    const firebaseAuth = getFirebaseAuth();
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (!cleanEmail || !password) {
+      throw new Error('Isi email dan kata sandi Anda untuk mengirim ulang verifikasi.');
+    }
+
+    const credential = await signInWithEmailAndPassword(firebaseAuth, cleanEmail, password);
+    await credential.user.reload();
+
+    if (credential.user.emailVerified) {
+      return;
+    }
+
+    await sendEmailVerification(credential.user, {
+      url: getAppBaseUrl(),
+    });
+    await firebaseSignOut(firebaseAuth);
+  },
+
+  // Kirim email reset kata sandi via Firebase sendPasswordResetEmail
   async sendPasswordResetEmail(email: string): Promise<void> {
-    const client = getSupabaseClient();
+    const firebaseAuth = getFirebaseAuth();
     const cleanEmail = email.trim().toLowerCase();
 
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
@@ -163,148 +251,109 @@ export const authService = {
         ? `${window.location.origin}/reset-password`
         : 'https://duitku.mkverse.my.id/reset-password';
 
-    const { error } = await client.auth.resetPasswordForEmail(cleanEmail, {
-      redirectTo: redirectBase,
+    await firebaseSendPasswordResetEmail(firebaseAuth, cleanEmail, {
+      url: redirectBase,
     });
-
-    if (error) throw error;
   },
 
-  // Perbarui kata sandi baru selama sesi recovery aktif
-  async updatePassword(newPassword: string): Promise<void> {
-    const client = getSupabaseClient();
+  // Validasi oobCode reset password Firebase
+  async verifyResetPasswordCode(oobCode: string): Promise<string> {
+    const firebaseAuth = getFirebaseAuth();
+    return await verifyPasswordResetCode(firebaseAuth, oobCode);
+  },
 
+  // Konfirmasi password baru menggunakan oobCode dari tautan email Firebase
+  async confirmResetPassword(oobCode: string, newPassword: string): Promise<void> {
+    const firebaseAuth = getFirebaseAuth();
     if (!newPassword || newPassword.length < 6) {
       throw new Error('Kata sandi baru minimal 6 karakter.');
     }
+    await confirmPasswordReset(firebaseAuth, oobCode, newPassword);
+  },
 
-    const { data: sessionData, error: sessionErr } = await client.auth.getSession();
-    if (sessionErr || !sessionData.session) {
-      throw new Error(
-        'Sesi pemulihan tidak valid atau sudah kedaluwarsa. Silakan minta tautan reset kata sandi baru.'
-      );
+  // Perbarui password pengguna yang sedang login
+  async updatePassword(newPassword: string): Promise<void> {
+    const firebaseAuth = getFirebaseAuth();
+    const currentUser = firebaseAuth.currentUser;
+    if (!currentUser) {
+      throw new Error('Sesi pemulihan tidak ditemukan atau sudah kedaluwarsa.');
     }
-
-    const { error } = await client.auth.updateUser({
-      password: newPassword,
-    });
-
-    if (error) throw error;
+    if (!newPassword || newPassword.length < 6) {
+      throw new Error('Kata sandi baru minimal 6 karakter.');
+    }
+    await firebaseUpdatePassword(currentUser, newPassword);
   },
 
-  // Ambil sesi aktif saat ini dari Supabase Auth
-  async getSession(): Promise<Session | null> {
-    const client = getSupabaseClient();
-    const { data, error } = await client.auth.getSession();
-    if (error) throw error;
-    return data.session;
-  },
-
-  // Update metadata nama / avatar pengguna di Supabase Auth
+  // Update metadata nama / avatar pengguna di Firebase Auth
   async updateUserProfile(displayName: string, photoURL?: string | null): Promise<void> {
-    const client = getSupabaseClient();
-    const cleanName = displayName.trim();
-
-    const { data: sessionData, error: sessionErr } = await client.auth.getSession();
-    if (sessionErr || !sessionData.session) {
+    const firebaseAuth = getFirebaseAuth();
+    const currentUser = firebaseAuth.currentUser;
+    if (!currentUser) {
       throw new Error('Sesi autentikasi berakhir. Silakan masuk kembali.');
     }
 
-    const { error } = await client.auth.updateUser({
-      data: {
-        full_name: cleanName,
-        name: cleanName,
-        ...(photoURL !== undefined ? { avatar_url: photoURL } : {}),
-      },
+    await firebaseUpdateProfile(currentUser, {
+      displayName: displayName.trim(),
+      ...(photoURL !== undefined ? { photoURL } : {}),
     });
-
-    if (error) throw error;
   },
 
-  // Logout pengguna dari Supabase Auth
+  // Logout pengguna dari Firebase Auth
   async signOut(): Promise<void> {
-    const client = getSupabaseClient();
-    const { error } = await client.auth.signOut();
-    if (error) throw error;
+    const firebaseAuth = getFirebaseAuth();
+    await firebaseSignOut(firebaseAuth);
   },
 
-  // Auth State Listener tunggal tanpa race condition atau callback ganda
+  // Auth State Listener menggunakan Firebase onAuthStateChanged
   onAuthStateChange(
     callback: (user: AuthUserInfo | null) => void,
     onPasswordRecovery?: () => void
   ): () => void {
-    if (!supabase) {
+    if (!auth) {
       callback(null);
       return () => {};
     }
 
     let isActive = true;
-    let initialResolved = false;
     let lastEmittedUid: string | null | undefined = undefined;
 
-    const emitUser = (session: Session | null, force = false) => {
+    const emitIfChanged = (userInfo: AuthUserInfo | null) => {
       if (!isActive) return;
-      const nextUid = session?.user?.id || null;
-      if (!force && lastEmittedUid === nextUid) {
+      const nextUid = userInfo?.uid || null;
+      if (lastEmittedUid === nextUid) {
         return;
       }
       lastEmittedUid = nextUid;
-      callback(session?.user ? mapSupabaseUser(session.user) : null);
+      callback(userInfo);
     };
 
-    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (!isActive) return;
 
-      if (event === 'PASSWORD_RECOVERY') {
-        initialResolved = true;
-        onPasswordRecovery?.();
-        return;
-      }
-
-      if (isPasswordRecoveryUrl() && (event === 'INITIAL_SESSION' || event === 'SIGNED_IN')) {
-        initialResolved = true;
-        onPasswordRecovery?.();
-        return;
-      }
-
-      if (event === 'INITIAL_SESSION') {
-        initialResolved = true;
-        emitUser(session);
-        return;
-      }
-
-      if (event === 'SIGNED_OUT') {
-        emitUser(null);
-        return;
-      }
-
-      if (event === 'USER_UPDATED') {
-        if (!isPasswordRecoveryUrl()) {
-          emitUser(session, true);
-        }
-        return;
-      }
-
-      if (event === 'SIGNED_IN') {
-        initialResolved = true;
-        emitUser(session);
-        return;
-      }
-    });
-
-    supabase.auth.getSession().then(({ data, error }) => {
-      if (!isActive || initialResolved) return;
-      initialResolved = true;
       if (isPasswordRecoveryUrl()) {
         onPasswordRecovery?.();
         return;
       }
-      emitUser(error ? null : data.session);
+
+      if (!firebaseUser) {
+        emitIfChanged(null);
+        return;
+      }
+
+      if (!isUserVerifiedForAccess(firebaseUser)) {
+        emitIfChanged(null);
+        return;
+      }
+
+      await ensureAuthenticatedRoleClaim(firebaseUser);
+      if (!isActive) return;
+
+      emitIfChanged(mapFirebaseUser(firebaseUser));
     });
 
     return () => {
       isActive = false;
-      authListener.subscription.unsubscribe();
+      unsubscribe();
     };
   },
 };

@@ -135,15 +135,25 @@ export default function App() {
       setDebtPayments(dpmts);
       setBills(blls);
     } catch (err: any) {
-      setAuthLoadError(
-        err?.message || 'Gagal memuat profil dan data keuangan dari database Supabase.'
-      );
+      const rawMsg = err?.message || 'Gagal memuat profil dan data keuangan dari database Supabase.';
+      const lower = rawMsg.toLowerCase();
+      if (lower.includes('invalid input syntax for type uuid') || lower.includes('22p02')) {
+        setAuthLoadError(
+          `${rawMsg} — Jalankan migrasi SQL supabase/migrations/20261113_firebase_uid_migration.sql di Supabase SQL Editor untuk mengubah kolom user_id/profiles.id ke TEXT (Firebase UID).`
+        );
+      } else if (lower.includes('no suitable key') || lower.includes('jwserror') || lower.includes('role')) {
+        setAuthLoadError(
+          `${rawMsg} — Pastikan Firebase Third-Party Auth aktif di Supabase Dashboard dan custom claim role="authenticated" sudah disetel pada Firebase user.`
+        );
+      } else {
+        setAuthLoadError(rawMsg);
+      }
     } finally {
       setLoading(false);
     }
   };
 
-  // 3. Auth Listener & Initial Data Load (menggunakan Supabase Auth murni)
+  // 3. Auth Listener & Initial Data Load (Firebase Auth + Supabase Third-Party Auth)
   useEffect(() => {
     let active = true;
     const unsubscribe = authService.onAuthStateChange(
@@ -470,14 +480,14 @@ export default function App() {
           </div>
           <h2 style={{ fontSize: '24px', fontWeight: 800, color: 'var(--ink)', margin: 0 }}>DUITKU</h2>
           <p style={{ color: 'var(--mut)', fontSize: '14px', margin: 0 }}>
-            {user ? 'Menghubungkan ke database Supabase...' : 'Memeriksa sesi autentikasi...'}
+            {user ? 'Menghubungkan ke database Supabase...' : 'Memeriksa sesi Firebase Auth...'}
           </p>
         </div>
       </div>
     );
   }
 
-  // Tampilkan Auth Screen jika belum memiliki sesi Supabase Auth
+  // Tampilkan Auth Screen jika belum memiliki sesi Firebase Auth
   if (!user) {
     return (
       <>

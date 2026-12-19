@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { authService } from '../services/auth';
-import { isSupabaseConfigured, supabase, supabaseConfigError } from '../lib/supabase';
+import { auth, isFirebaseConfigured, firebaseConfigError } from '../lib/firebase';
 import { Icon } from './Icon';
 
 interface ResetPasswordViewProps {
@@ -13,7 +13,9 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
   onToast,
 }) => {
   const [checkingSession, setCheckingSession] = useState(true);
-  const [hasRecoverySession, setHasRecoverySession] = useState(false);
+  const [hasRecoveryAccess, setHasRecoveryAccess] = useState(false);
+  const [oobCode, setOobCode] = useState<string | null>(null);
+  const [targetEmail, setTargetEmail] = useState<string | null>(null);
 
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -25,57 +27,67 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
   const [successMsg, setSuccessMsg] = useState('');
 
   useEffect(() => {
-    if (!supabase || !isSupabaseConfigured) {
+    if (!isFirebaseConfigured) {
       setCheckingSession(false);
-      setHasRecoverySession(false);
+      setHasRecoveryAccess(false);
       setError(
-        supabaseConfigError ||
-          'Konfigurasi Supabase tidak tersedia. Tidak dapat memproses pemulihan kata sandi.'
+        firebaseConfigError ||
+          'Konfigurasi Firebase Authentication tidak tersedia. Tidak dapat memproses pemulihan kata sandi.'
       );
       return;
     }
 
-    const client = supabase;
     let active = true;
-    let resolved = false;
 
-    const verifySession = async () => {
-      try {
-        const { data, error: sessionErr } = await client.auth.getSession();
-        if (!active) return;
+    const verifyCode = async () => {
+      const searchParams = new URLSearchParams(window.location.search);
+      const code = searchParams.get('oobCode');
+      const mode = searchParams.get('mode');
 
-        if (!sessionErr && data.session) {
-          resolved = true;
-          setHasRecoverySession(true);
+      if (code && (!mode || mode === 'resetPassword')) {
+        try {
+          const email = await authService.verifyResetPasswordCode(code);
+          if (!active) return;
+          setOobCode(code);
+          setTargetEmail(email);
+          setHasRecoveryAccess(true);
           setCheckingSession(false);
+          return;
+        } catch (err: any) {
+          if (!active) return;
+          setHasRecoveryAccess(false);
+          setCheckingSession(false);
+          const errCode = err?.code || '';
+          if (errCode === 'auth/expired-action-code') {
+            setError(
+              'Tautan reset kata sandi sudah kedaluwarsa. Silakan minta tautan reset yang baru.'
+            );
+          } else {
+            setError(
+              'Tautan reset kata sandi tidak valid atau sudah pernah digunakan. Silakan minta tautan baru.'
+            );
+          }
+          return;
         }
-      } catch {
-        // ditangani oleh timeout fallback
       }
+
+      if (auth?.currentUser) {
+        if (!active) return;
+        setTargetEmail(auth.currentUser.email || null);
+        setHasRecoveryAccess(true);
+        setCheckingSession(false);
+        return;
+      }
+
+      if (!active) return;
+      setHasRecoveryAccess(false);
+      setCheckingSession(false);
     };
 
-    const { data: listener } = client.auth.onAuthStateChange((event, session) => {
-      if (!active) return;
-      if ((event === 'PASSWORD_RECOVERY' || event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && session) {
-        resolved = true;
-        setHasRecoverySession(true);
-        setCheckingSession(false);
-        setError('');
-      }
-    });
-
-    verifySession();
-
-    const fallbackTimer = setTimeout(() => {
-      if (!active || resolved) return;
-      setCheckingSession(false);
-      setHasRecoverySession(false);
-    }, 1800);
+    verifyCode();
 
     return () => {
       active = false;
-      clearTimeout(fallbackTimer);
-      listener.subscription.unsubscribe();
     };
   }, []);
 
@@ -95,19 +107,35 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
 
     setLoading(true);
     try {
-      await authService.updatePassword(newPassword);
-      setSuccessMsg('Kata sandi berhasil diperbarui. Silakan masuk menggunakan kata sandi baru Anda.');
+      if (oobCode) {
+        await authService.confirmResetPassword(oobCode, newPassword);
+      } else {
+        await authService.updatePassword(newPassword);
+      }
+
+      setSuccessMsg(
+        'Kata sandi berhasil diperbarui. Silakan masuk menggunakan kata sandi baru Anda.'
+      );
       setNewPassword('');
       setConfirmPassword('');
       onToast('Kata sandi berhasil diperbarui');
 
-      try {
-        await authService.signOut();
-      } catch {
-        // abaikan jika sesi sudah bersih
+      if (auth?.currentUser) {
+        try {
+          await authService.signOut();
+        } catch {
+          // abaikan jika sesi sudah keluar
+        }
       }
     } catch (err: any) {
-      setError(err?.message || 'Gagal memperbarui kata sandi. Silakan minta tautan baru.');
+      const code = err?.code || '';
+      if (code === 'auth/expired-action-code' || code === 'auth/invalid-action-code') {
+        setError('Tautan reset sudah kedaluwarsa. Silakan minta tautan reset kata sandi baru.');
+      } else if (code === 'auth/weak-password') {
+        setError('Kata sandi terlalu lemah. Gunakan minimal 6 karakter.');
+      } else {
+        setError(err?.message || 'Gagal memperbarui kata sandi. Silakan minta tautan baru.');
+      }
     } finally {
       setLoading(false);
     }
@@ -131,14 +159,14 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
         <div className="ar" id="af">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
             <h2>Buat Kata Sandi Baru</h2>
-            <em className={`bdg ${isSupabaseConfigured ? 'lm' : 'rd'}`}>
-              {isSupabaseConfigured ? '● Supabase Auth' : '● Config Error'}
+            <em className={`bdg ${isFirebaseConfigured ? 'lm' : 'rd'}`}>
+              {isFirebaseConfigured ? '● Firebase Auth' : '● Config Error'}
             </em>
           </div>
 
           {checkingSession ? (
             <p className="mu" style={{ padding: '12px 0' }}>
-              Memverifikasi tautan pemulihan kata sandi dari Supabase...
+              Memverifikasi tautan pemulihan kata sandi dari Firebase...
             </p>
           ) : successMsg ? (
             <div style={{ display: 'grid', gap: '16px' }}>
@@ -166,7 +194,7 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
                 Masuk Sekarang
               </button>
             </div>
-          ) : !hasRecoverySession ? (
+          ) : !hasRecoveryAccess ? (
             <div style={{ display: 'grid', gap: '16px' }}>
               <p className="er">
                 {error ||
@@ -184,7 +212,9 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
           ) : (
             <form onSubmit={handleSubmit} className="fm" style={{ gap: '14px' }}>
               <p className="mu">
-                Masukkan kata sandi baru minimal 6 karakter untuk akun Anda.
+                {targetEmail
+                  ? `Masukkan kata sandi baru minimal 6 karakter untuk akun ${targetEmail}.`
+                  : 'Masukkan kata sandi baru minimal 6 karakter untuk akun Anda.'}
               </p>
 
               <label className="fld">

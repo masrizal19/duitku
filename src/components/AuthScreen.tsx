@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { authService } from '../services/auth';
+import { isFirebaseConfigured, firebaseConfigError } from '../lib/firebase';
 import { isSupabaseConfigured, supabaseConfigError } from '../lib/supabase';
 import { Icon } from './Icon';
 
@@ -13,28 +14,90 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [canResendVerification, setCanResendVerification] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const mapAuthError = (err: any): string => {
+  const isAppConfigured = isFirebaseConfigured && isSupabaseConfigured;
+  const configErrorMessage = !isFirebaseConfigured
+    ? firebaseConfigError
+    : !isSupabaseConfigured
+    ? supabaseConfigError
+    : null;
+
+  const mapAuthError = (err: any): { message: string; unverified?: boolean } => {
+    const code = err?.code || '';
     const raw = err?.message || 'Terjadi kesalahan autentikasi.';
+
     if (
-      raw.includes('Invalid login credentials') ||
-      raw.toLowerCase().includes('invalid credentials')
+      code === 'auth/email-not-verified' ||
+      raw.toLowerCase().includes('belum diverifikasi')
     ) {
-      return 'Email atau kata sandi tidak cocok. Periksa kembali atau gunakan fitur Lupa Kata Sandi.';
+      return {
+        message:
+          'Email Anda belum diverifikasi. Silakan buka kotak masuk email Anda (termasuk folder Spam) dan klik tautan verifikasi terlebih dahulu.',
+        unverified: true,
+      };
     }
-    if (raw.includes('Email not confirmed')) {
-      return 'Email Anda belum diverifikasi. Silakan buka kotak masuk email Anda (termasuk folder Spam) dan klik tautan verifikasi terlebih dahulu.';
+
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found' ||
+      code === 'auth/invalid-login-credentials'
+    ) {
+      return {
+        message:
+          'Email atau kata sandi tidak cocok. Periksa kembali atau gunakan fitur Lupa Kata Sandi.',
+      };
     }
-    if (raw.includes('User already registered')) {
-      return 'Email ini sudah terdaftar. Silakan masuk menggunakan akun tersebut.';
+
+    if (code === 'auth/invalid-email') {
+      return { message: 'Format alamat email tidak valid.' };
     }
-    if (raw.toLowerCase().includes('rate limit') || err?.status === 429) {
-      return 'Terlalu banyak percobaan. Silakan tunggu beberapa saat sebelum mencoba lagi.';
+
+    if (code === 'auth/email-already-in-use') {
+      return {
+        message: 'Email ini sudah terdaftar. Silakan masuk menggunakan akun tersebut.',
+      };
     }
-    return raw;
+
+    if (code === 'auth/weak-password') {
+      return { message: 'Kata sandi terlalu lemah. Gunakan minimal 6 karakter.' };
+    }
+
+    if (code === 'auth/too-many-requests') {
+      return {
+        message: 'Terlalu banyak percobaan. Silakan tunggu beberapa saat sebelum mencoba lagi.',
+      };
+    }
+
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return { message: 'Login Google dibatalkan sebelum proses selesai.' };
+    }
+
+    if (code === 'auth/popup-blocked') {
+      return {
+        message: 'Popup Google Sign-In diblokir browser. Izinkan popup lalu coba lagi.',
+      };
+    }
+
+    if (code === 'auth/unauthorized-domain') {
+      return {
+        message:
+          'Domain situs ini belum terdaftar di Firebase Authorized Domains (Authentication > Settings).',
+      };
+    }
+
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        message:
+          'Metode autentikasi ini belum diaktifkan di Firebase Console > Authentication > Sign-in method.',
+      };
+    }
+
+    return { message: raw };
   };
 
   const switchMode = (nextMode: 'login' | 'daftar' | 'lupa') => {
@@ -42,17 +105,49 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
     setError('');
     setNotice('');
     setShowPassword(false);
+    setCanResendVerification(false);
+  };
+
+  const handleResendVerification = async () => {
+    setError('');
+    setNotice('');
+
+    if (!isAppConfigured) {
+      setError(configErrorMessage || 'Konfigurasi Firebase atau Supabase belum lengkap.');
+      return;
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      setError('Masukkan email dan kata sandi akun Anda untuk mengirim ulang verifikasi.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      await authService.resendVerificationEmail(cleanEmail, password);
+      setCanResendVerification(false);
+      setNotice(
+        `Tautan verifikasi baru telah dikirim ke ${cleanEmail}. Periksa kotak masuk (termasuk folder Spam), lalu klik tautan tersebut sebelum masuk.`
+      );
+    } catch (err: any) {
+      const mapped = mapAuthError(err);
+      setError(mapped.message);
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setNotice('');
+    setCanResendVerification(false);
 
-    if (!isSupabaseConfigured) {
+    if (!isAppConfigured) {
       setError(
-        supabaseConfigError ||
-          'Konfigurasi Supabase belum tersedia. Hubungi pengelola untuk mengatur VITE_SUPABASE_URL dan VITE_SUPABASE_ANON_KEY.'
+        configErrorMessage ||
+          'Konfigurasi Firebase Auth atau Supabase belum tersedia.'
       );
       return;
     }
@@ -70,10 +165,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
       try {
         await authService.sendPasswordResetEmail(cleanEmail);
         setNotice(
-          'Jika email tersebut terdaftar di DUITKU, tautan reset kata sandi telah dikirim. Silakan periksa kotak masuk maupun folder Spam Anda.'
+          'Jika email tersebut terdaftar di DUITKU, tautan reset kata sandi telah dikirim via Firebase Auth. Periksa kotak masuk maupun folder Spam Anda.'
         );
       } catch (err: any) {
-        setError(mapAuthError(err));
+        setError(mapAuthError(err).message);
       } finally {
         setLoading(false);
       }
@@ -97,9 +192,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
         onSuccess(`Halo, ${result.user.displayName.split(' ')[0]}`);
       } else {
         const result = await authService.signUpWithEmail(cleanName, cleanEmail, password);
-        if (result.requiresEmailConfirmation || !result.session) {
+        if (result.requiresEmailConfirmation) {
           setNotice(
-            `Akun berhasil didaftarkan untuk ${cleanEmail}. Periksa kotak masuk email (termasuk folder Spam) dan klik tautan verifikasi sebelum masuk.`
+            `Akun berhasil didaftarkan untuk ${cleanEmail}. Tautan verifikasi telah dikirim ke email Anda. Klik tautan tersebut terlebih dahulu sebelum masuk.`
           );
           setPassword('');
           setShowPassword(false);
@@ -109,7 +204,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
         onSuccess(`Selamat datang di DUITKU, ${result.user.displayName.split(' ')[0]}`);
       }
     } catch (err: any) {
-      setError(mapAuthError(err));
+      const mapped = mapAuthError(err);
+      setError(mapped.message);
+      if (mapped.unverified) {
+        setCanResendVerification(true);
+      }
     } finally {
       setLoading(false);
     }
@@ -118,20 +217,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
   const handleGoogleSignIn = async () => {
     setError('');
     setNotice('');
+    setCanResendVerification(false);
 
-    if (!isSupabaseConfigured) {
+    if (!isAppConfigured) {
       setError(
-        supabaseConfigError ||
-          'Konfigurasi Supabase belum tersedia. Login Google tidak dapat dilakukan.'
+        configErrorMessage ||
+          'Konfigurasi Firebase Auth atau Supabase belum tersedia. Login Google tidak dapat dilakukan.'
       );
       return;
     }
 
     setLoading(true);
     try {
-      await authService.signInWithGoogle();
+      const result = await authService.signInWithGoogle();
+      onSuccess(`Halo, ${result.user.displayName.split(' ')[0]}`);
     } catch (err: any) {
-      setError('Gagal masuk dengan Google: ' + (err?.message || 'Coba lagi nanti.'));
+      const mapped = mapAuthError(err);
+      setError('Gagal masuk dengan Google: ' + mapped.message);
+    } finally {
       setLoading(false);
     }
   };
@@ -161,12 +264,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
         <div className="ar" id="af">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
             <h2>{heading}</h2>
-            <em className={`bdg ${isSupabaseConfigured ? 'lm' : 'rd'}`}>
-              {isSupabaseConfigured ? '● Supabase Auth' : '● Config Error'}
+            <em className={`bdg ${isAppConfigured ? 'lm' : 'rd'}`}>
+              {isAppConfigured ? '● Firebase + Supabase' : '● Config Error'}
             </em>
           </div>
 
-          {!isSupabaseConfigured && (
+          {!isAppConfigured && configErrorMessage && (
             <div
               style={{
                 padding: '12px 14px',
@@ -178,7 +281,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
                 lineHeight: 1.45,
               }}
             >
-              {supabaseConfigError}
+              {configErrorMessage}
             </div>
           )}
 
@@ -217,7 +320,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
                   placeholder="Nama lengkap Anda"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  disabled={loading || !isSupabaseConfigured}
+                  disabled={loading || !isAppConfigured}
                 />
               </label>
             )}
@@ -230,7 +333,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
                 placeholder="nama@email.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                disabled={loading || !isSupabaseConfigured}
+                disabled={loading || !isAppConfigured}
               />
             </label>
 
@@ -245,7 +348,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
                       placeholder="Minimal 6 karakter"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      disabled={loading || !isSupabaseConfigured}
+                      disabled={loading || !isAppConfigured}
                     />
                     <button
                       type="button"
@@ -253,7 +356,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
                       onClick={() => setShowPassword((prev) => !prev)}
                       aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
                       aria-pressed={showPassword}
-                      disabled={loading || !isSupabaseConfigured}
+                      disabled={loading || !isAppConfigured}
                     >
                       <Icon name={showPassword ? 'eyeoff' : 'eye'} />
                     </button>
@@ -266,7 +369,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
                       type="button"
                       className="auth-link"
                       onClick={() => switchMode('lupa')}
-                      disabled={loading || !isSupabaseConfigured}
+                      disabled={loading || !isAppConfigured}
                     >
                       Lupa Kata Sandi?
                     </button>
@@ -292,9 +395,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
             )}
 
             {error ? (
-              <p className="er" id="er">
-                {error}
-              </p>
+              <div style={{ display: 'grid', gap: '8px' }}>
+                <p className="er" id="er">
+                  {error}
+                </p>
+                {canResendVerification && mode === 'login' && (
+                  <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+                    <button
+                      type="button"
+                      className="auth-link"
+                      onClick={handleResendVerification}
+                      disabled={loading}
+                    >
+                      Kirim ulang email verifikasi
+                    </button>
+                  </div>
+                )}
+              </div>
             ) : (
               <p className="er" id="er" style={{ minHeight: '18px' }} />
             )}
@@ -303,7 +420,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
               type="submit"
               className="btn lime"
               style={{ padding: '16px', width: '100%' }}
-              disabled={loading || !isSupabaseConfigured}
+              disabled={loading || !isAppConfigured}
             >
               <Icon name="check" />
               {loading
@@ -331,7 +448,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
                 type="button"
                 className="btn google"
                 onClick={handleGoogleSignIn}
-                disabled={loading || !isSupabaseConfigured}
+                disabled={loading || !isAppConfigured}
                 style={{
                   padding: '14px',
                   width: '100%',

@@ -1,13 +1,16 @@
 // DUITKU - Supabase Database Service
-// Database transaksi utama menggunakan Supabase PostgreSQL dengan RLS & Supabase Auth
+// Supabase PostgreSQL sebagai satu-satunya database utama, dengan identitas Firebase UID
 
-import { SupabaseClient, User } from '@supabase/supabase-js';
+import { SupabaseClient } from '@supabase/supabase-js';
+import { User } from 'firebase/auth';
+import { auth } from '../lib/firebase';
 import {
   getSupabaseClient,
   isSupabaseConfigured,
   supabaseConfigError,
   testSupabaseConnection,
 } from '../lib/supabase';
+import { isUserVerifiedForAccess } from './auth';
 import {
   Wallet,
   Transaction,
@@ -43,43 +46,49 @@ function writeLocalPreferences(uid: string, settings: UserSettings): void {
   localStorage.setItem(`dk_prefs_${uid}`, JSON.stringify(settings));
 }
 
-async function requireAuthSession(expectedUid?: string): Promise<{ client: SupabaseClient; user: User }> {
+async function requireAuthSession(
+  expectedUid?: string
+): Promise<{ client: SupabaseClient; user: User }> {
   const client = getSupabaseClient();
-  const {
-    data: { session },
-    error,
-  } = await client.auth.getSession();
+  const currentUser = auth?.currentUser;
 
-  if (error) {
-    throw new Error(`Gagal memverifikasi sesi Supabase: ${error.message}`);
+  if (!currentUser?.uid) {
+    throw new Error('Sesi Firebase Authentication tidak ditemukan. Silakan masuk terlebih dahulu.');
   }
-  if (!session?.user?.id) {
-    throw new Error('Sesi autentikasi tidak ditemukan. Silakan masuk terlebih dahulu.');
+
+  if (!isUserVerifiedForAccess(currentUser)) {
+    throw new Error('Email akun Anda belum diverifikasi. Verifikasi email terlebih dahulu.');
   }
-  if (expectedUid && expectedUid !== session.user.id) {
+
+  if (expectedUid && expectedUid !== currentUser.uid) {
     throw new Error('Identitas pengguna tidak cocok dengan sesi autentikasi aktif.');
   }
 
-  return { client, user: session.user };
+  // Pastikan token tersedia sebelum memanggil Supabase (accessToken callback akan menggunakannya)
+  await currentUser.getIdToken();
+
+  return { client, user: currentUser };
 }
 
-function mapDbProfile(row: {
-  id: string;
-  full_name: string | null;
-  email: string | null;
-  avatar_url: string | null;
-  created_at?: string;
-  updated_at?: string;
-}, fallbackUser: User): Profile {
+function mapDbProfile(
+  row: {
+    id: string;
+    full_name: string | null;
+    email: string | null;
+    avatar_url: string | null;
+    created_at?: string;
+    updated_at?: string;
+  },
+  fallbackUser: User
+): Profile {
   const resolvedEmail = (row.email || fallbackUser.email || '').trim().toLowerCase();
   const resolvedName = (
     row.full_name ||
-    fallbackUser.user_metadata?.full_name ||
-    fallbackUser.user_metadata?.name ||
+    fallbackUser.displayName ||
     resolvedEmail.split('@')[0] ||
     'Pengguna DUITKU'
   ).trim();
-  const resolvedAvatar = row.avatar_url ?? fallbackUser.user_metadata?.avatar_url ?? null;
+  const resolvedAvatar = row.avatar_url ?? fallbackUser.photoURL ?? null;
 
   return {
     id: row.id,
@@ -117,7 +126,7 @@ export const dbService = {
     };
   },
 
-  // 1. PROFILES (Menggunakan kolom: id, full_name, email, avatar_url, created_at, updated_at)
+  // 1. PROFILES (Menggunakan kolom: id TEXT Firebase UID, full_name, email, avatar_url, created_at, updated_at)
   async initUserProfile(
     uid: string,
     email: string,
@@ -129,25 +138,24 @@ export const dbService = {
     const { data: existing, error: fetchError } = await client
       .from('profiles')
       .select('id, full_name, email, avatar_url, created_at, updated_at')
-      .eq('id', user.id)
+      .eq('id', user.uid)
       .maybeSingle();
 
     if (fetchError) {
-      throw new Error(`Gagal memeriksa profil di database: ${fetchError.message}`);
+      throw new Error(`Gagal memeriksa profil di database Supabase: ${fetchError.message}`);
     }
 
     const cleanEmail = (user.email || email || '').trim().toLowerCase();
     const fallbackName = (
       name ||
-      user.user_metadata?.full_name ||
-      user.user_metadata?.name ||
+      user.displayName ||
       cleanEmail.split('@')[0] ||
       'Pengguna DUITKU'
     ).trim();
-    const resolvedAvatar = existing?.avatar_url ?? avatar ?? user.user_metadata?.avatar_url ?? null;
+    const resolvedAvatar = existing?.avatar_url ?? avatar ?? user.photoURL ?? null;
 
     const payload = {
-      id: user.id,
+      id: user.uid,
       full_name: existing?.full_name?.trim() || fallbackName,
       email: existing?.email || cleanEmail,
       avatar_url: resolvedAvatar,
@@ -166,8 +174,7 @@ export const dbService = {
       );
     }
 
-    // Pastikan dompet & kategori default tersedia untuk pengguna baru
-    await this.seedDefaultDataIfEmpty(user.id);
+    await this.seedDefaultDataIfEmpty(user.uid);
 
     return mapDbProfile(upserted, user);
   },
@@ -178,7 +185,7 @@ export const dbService = {
     const { data: existingWallets, error: walletCheckErr } = await client
       .from('wallets')
       .select('id')
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .limit(1);
 
     if (walletCheckErr) {
@@ -187,9 +194,30 @@ export const dbService = {
 
     if (!existingWallets || existingWallets.length === 0) {
       const { error: walletInsertErr } = await client.from('wallets').insert([
-        { user_id: user.id, name: 'Bank Utama', type: 'Bank', note: 'Rekening tabungan', initial_balance: 0, is_priority: true },
-        { user_id: user.id, name: 'E-Wallet', type: 'E-Wallet', note: 'Dompet digital', initial_balance: 0, is_priority: false },
-        { user_id: user.id, name: 'Dompet Tunai', type: 'Tunai', note: 'Uang tunai', initial_balance: 0, is_priority: false },
+        {
+          user_id: user.uid,
+          name: 'Bank Utama',
+          type: 'Bank',
+          note: 'Rekening tabungan',
+          initial_balance: 0,
+          is_priority: true,
+        },
+        {
+          user_id: user.uid,
+          name: 'E-Wallet',
+          type: 'E-Wallet',
+          note: 'Dompet digital',
+          initial_balance: 0,
+          is_priority: false,
+        },
+        {
+          user_id: user.uid,
+          name: 'Dompet Tunai',
+          type: 'Tunai',
+          note: 'Uang tunai',
+          initial_balance: 0,
+          is_priority: false,
+        },
       ]);
       if (walletInsertErr) {
         throw new Error(`Gagal membuat dompet awal: ${walletInsertErr.message}`);
@@ -199,7 +227,7 @@ export const dbService = {
     const { data: existingCats, error: catCheckErr } = await client
       .from('categories')
       .select('id')
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .limit(1);
 
     if (catCheckErr) {
@@ -208,14 +236,14 @@ export const dbService = {
 
     if (!existingCats || existingCats.length === 0) {
       const { error: catInsertErr } = await client.from('categories').insert([
-        { user_id: user.id, name: 'Makan', type: 'out', budget: 1200000, icon: 'food' },
-        { user_id: user.id, name: 'Transport', type: 'out', budget: 600000, icon: 'car' },
-        { user_id: user.id, name: 'Belanja', type: 'out', budget: 1000000, icon: 'bag' },
-        { user_id: user.id, name: 'Tagihan', type: 'out', budget: 900000, icon: 'receipt' },
-        { user_id: user.id, name: 'Hiburan', type: 'out', budget: 400000, icon: 'game' },
-        { user_id: user.id, name: 'Gaji', type: 'in', icon: 'coins' },
-        { user_id: user.id, name: 'Freelance', type: 'in', icon: 'brief' },
-        { user_id: user.id, name: 'Lainnya', type: 'in', icon: 'dots' },
+        { user_id: user.uid, name: 'Makan', type: 'out', budget: 1200000, icon: 'food' },
+        { user_id: user.uid, name: 'Transport', type: 'out', budget: 600000, icon: 'car' },
+        { user_id: user.uid, name: 'Belanja', type: 'out', budget: 1000000, icon: 'bag' },
+        { user_id: user.uid, name: 'Tagihan', type: 'out', budget: 900000, icon: 'receipt' },
+        { user_id: user.uid, name: 'Hiburan', type: 'out', budget: 400000, icon: 'game' },
+        { user_id: user.uid, name: 'Gaji', type: 'in', icon: 'coins' },
+        { user_id: user.uid, name: 'Freelance', type: 'in', icon: 'brief' },
+        { user_id: user.uid, name: 'Lainnya', type: 'in', icon: 'dots' },
       ]);
       if (catInsertErr) {
         throw new Error(`Gagal membuat kategori awal: ${catInsertErr.message}`);
@@ -237,13 +265,11 @@ export const dbService = {
       dbUpdates.full_name = (updates.full_name ?? updates.name ?? '').trim();
     }
     if (updates.avatar_url !== undefined || updates.avatar !== undefined) {
-      dbUpdates.avatar_url = updates.avatar_url !== undefined ? updates.avatar_url : updates.avatar ?? null;
+      dbUpdates.avatar_url =
+        updates.avatar_url !== undefined ? updates.avatar_url : updates.avatar ?? null;
     }
 
-    const { error } = await client
-      .from('profiles')
-      .update(dbUpdates)
-      .eq('id', user.id);
+    const { error } = await client.from('profiles').update(dbUpdates).eq('id', user.uid);
 
     if (error) {
       throw new Error(`Gagal memperbarui profil di database: ${error.message}`);
@@ -252,7 +278,7 @@ export const dbService = {
 
   async updateSettings(uid: string, settings: UserSettings): Promise<void> {
     const { user } = await requireAuthSession(uid);
-    writeLocalPreferences(user.id, settings);
+    writeLocalPreferences(user.uid, settings);
   },
 
   // 2. WALLETS (DOMPET & REKENING)
@@ -262,7 +288,7 @@ export const dbService = {
     const { data, error } = await client
       .from('wallets')
       .select('*')
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .order('created_at', { ascending: true });
 
     if (error) {
@@ -281,7 +307,7 @@ export const dbService = {
 
     const { data, error } = await client
       .from('wallets')
-      .insert({ ...wallet, user_id: user.id })
+      .insert({ ...wallet, user_id: user.uid })
       .select()
       .single();
 
@@ -299,14 +325,14 @@ export const dbService = {
     const { error: resetErr } = await client
       .from('wallets')
       .update({ is_priority: false })
-      .eq('user_id', user.id);
+      .eq('user_id', user.uid);
     if (resetErr) throw new Error(`Gagal mengubah prioritas dompet: ${resetErr.message}`);
 
     const { error: setErr } = await client
       .from('wallets')
       .update({ is_priority: true })
       .eq('id', walletId)
-      .eq('user_id', user.id);
+      .eq('user_id', user.uid);
     if (setErr) throw new Error(`Gagal menetapkan dompet prioritas: ${setErr.message}`);
   },
 
@@ -320,7 +346,7 @@ export const dbService = {
       .from('wallets')
       .delete()
       .eq('id', walletId)
-      .eq('user_id', user.id);
+      .eq('user_id', user.uid);
 
     if (error) throw new Error(`Gagal menghapus dompet: ${error.message}`);
   },
@@ -329,15 +355,23 @@ export const dbService = {
     return this.deleteWallet(uid, accountId);
   },
 
-  async transferBalance(uid: string, fromWalletId: string, toWalletId: string, amount: number): Promise<void> {
+  async transferBalance(
+    uid: string,
+    fromWalletId: string,
+    toWalletId: string,
+    amount: number
+  ): Promise<void> {
     const { client, user } = await requireAuthSession(uid);
     const dateStr = new Date().toISOString().split('T')[0];
-    const timeStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const timeStr = new Date().toLocaleTimeString('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
 
     const { data: walletsList, error: fetchErr } = await client
       .from('wallets')
       .select('id, name')
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .in('id', [fromWalletId, toWalletId]);
 
     if (fetchErr) throw new Error(`Gagal memverifikasi dompet transfer: ${fetchErr.message}`);
@@ -347,7 +381,7 @@ export const dbService = {
 
     const txRecords = [
       {
-        user_id: user.id,
+        user_id: user.uid,
         wallet_id: fromWalletId,
         category_name: 'Transfer',
         type: 'out',
@@ -357,7 +391,7 @@ export const dbService = {
         time: timeStr,
       },
       {
-        user_id: user.id,
+        user_id: user.uid,
         wallet_id: toWalletId,
         category_name: 'Transfer',
         type: 'in',
@@ -379,7 +413,7 @@ export const dbService = {
     const { data, error } = await client
       .from('categories')
       .select('*')
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .order('name', { ascending: true });
 
     if (error) {
@@ -389,12 +423,15 @@ export const dbService = {
     return (data || []) as Category[];
   },
 
-  async createCategory(uid: string, category: Omit<Category, 'id' | 'user_id'>): Promise<Category> {
+  async createCategory(
+    uid: string,
+    category: Omit<Category, 'id' | 'user_id'>
+  ): Promise<Category> {
     const { client, user } = await requireAuthSession(uid);
 
     const { data, error } = await client
       .from('categories')
-      .insert({ ...category, user_id: user.id })
+      .insert({ ...category, user_id: user.uid })
       .select()
       .single();
 
@@ -412,7 +449,7 @@ export const dbService = {
     const { error } = await client
       .from('categories')
       .update(updates)
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .eq('name', categoryName)
       .eq('type', type);
 
@@ -424,7 +461,7 @@ export const dbService = {
     const { error } = await client
       .from('categories')
       .delete()
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .eq('name', categoryName)
       .eq('type', type);
 
@@ -438,7 +475,7 @@ export const dbService = {
     const { data, error } = await client
       .from('transactions')
       .select('*')
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .order('date', { ascending: false })
       .order('time', { ascending: false });
 
@@ -452,7 +489,10 @@ export const dbService = {
     })) as Transaction[];
   },
 
-  async createTransaction(uid: string, tx: Omit<Transaction, 'id' | 'user_id'>): Promise<Transaction> {
+  async createTransaction(
+    uid: string,
+    tx: Omit<Transaction, 'id' | 'user_id'>
+  ): Promise<Transaction> {
     const { client, user } = await requireAuthSession(uid);
     const targetWalletId = tx.wallet_id || tx.account_id;
     if (!targetWalletId) throw new Error('Dompet/akun harus dipilih');
@@ -460,7 +500,7 @@ export const dbService = {
     const { data, error } = await client
       .from('transactions')
       .insert({
-        user_id: user.id,
+        user_id: user.uid,
         wallet_id: targetWalletId,
         category_name: tx.category_name,
         type: tx.type,
@@ -487,7 +527,7 @@ export const dbService = {
       .from('transactions')
       .delete()
       .eq('id', txId)
-      .eq('user_id', user.id);
+      .eq('user_id', user.uid);
 
     if (error) throw new Error(`Gagal menghapus transaksi: ${error.message}`);
   },
@@ -499,7 +539,7 @@ export const dbService = {
     const { data, error } = await client
       .from('debts')
       .select('*')
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .order('created_at', { ascending: false });
 
     if (error) {
@@ -510,7 +550,7 @@ export const dbService = {
 
   async getDebtPayments(uid: string, debtId?: string): Promise<DebtPayment[]> {
     const { client, user } = await requireAuthSession(uid);
-    let query = client.from('debt_payments').select('*').eq('user_id', user.id);
+    let query = client.from('debt_payments').select('*').eq('user_id', user.uid);
     if (debtId) query = query.eq('debt_id', debtId);
     const { data, error } = await query.order('payment_date', { ascending: false });
 
@@ -525,7 +565,7 @@ export const dbService = {
 
     const { data, error } = await client
       .from('debts')
-      .insert({ ...debt, user_id: user.id, is_paid: false })
+      .insert({ ...debt, user_id: user.uid, is_paid: false })
       .select()
       .single();
 
@@ -540,7 +580,7 @@ export const dbService = {
       .from('debts')
       .select('is_paid')
       .eq('id', debtId)
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .single();
     if (getErr) throw new Error(`Gagal memeriksa status utang: ${getErr.message}`);
 
@@ -549,7 +589,7 @@ export const dbService = {
       .from('debts')
       .update({ is_paid: newStatus })
       .eq('id', debtId)
-      .eq('user_id', user.id);
+      .eq('user_id', user.uid);
     if (updErr) throw new Error(`Gagal memperbarui status utang: ${updErr.message}`);
 
     return newStatus;
@@ -574,18 +614,20 @@ export const dbService = {
       .from('debts')
       .select('*')
       .eq('id', debtId)
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .single();
 
     if (debtErr || !debt) throw new Error('Data utang tidak ditemukan');
 
     const txType: 'in' | 'out' = debt.type === 'utang' ? 'out' : 'in';
-    const txTitle = `${debt.type === 'utang' ? 'Bayar utang' : 'Terima piutang'} ${debt.person} (${note || 'Cicilan'})`;
+    const txTitle = `${debt.type === 'utang' ? 'Bayar utang' : 'Terima piutang'} ${debt.person} (${
+      note || 'Cicilan'
+    })`;
 
     const { data: createdTx, error: txErr } = await client
       .from('transactions')
       .insert({
-        user_id: user.id,
+        user_id: user.uid,
         wallet_id: accountId,
         category_name: debt.type === 'utang' ? 'Tagihan' : 'Lainnya',
         type: txType,
@@ -603,7 +645,7 @@ export const dbService = {
     const { data: createdPayment, error: dpErr } = await client
       .from('debt_payments')
       .insert({
-        user_id: user.id,
+        user_id: user.uid,
         debt_id: debtId,
         wallet_id: accountId,
         amount,
@@ -620,7 +662,7 @@ export const dbService = {
       .from('debt_payments')
       .select('amount')
       .eq('debt_id', debtId)
-      .eq('user_id', user.id);
+      .eq('user_id', user.uid);
 
     if (sumErr) throw new Error(`Gagal menghitung total cicilan: ${sumErr.message}`);
 
@@ -632,7 +674,7 @@ export const dbService = {
         .from('debts')
         .update({ is_paid: true })
         .eq('id', debtId)
-        .eq('user_id', user.id);
+        .eq('user_id', user.uid);
       if (paidErr) throw new Error(`Gagal menandai utang lunas: ${paidErr.message}`);
     }
 
@@ -646,7 +688,7 @@ export const dbService = {
     const { data, error } = await client
       .from('bills')
       .select('*')
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .order('is_paid', { ascending: true })
       .order('due_date', { ascending: true });
 
@@ -661,7 +703,7 @@ export const dbService = {
 
     const { data, error } = await client
       .from('bills')
-      .insert({ ...bill, user_id: user.id, is_paid: false })
+      .insert({ ...bill, user_id: user.uid, is_paid: false })
       .select()
       .single();
 
@@ -676,7 +718,7 @@ export const dbService = {
       .from('bills')
       .select('is_paid')
       .eq('id', billId)
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .single();
     if (getErr) throw new Error(`Gagal memeriksa tagihan: ${getErr.message}`);
 
@@ -685,7 +727,7 @@ export const dbService = {
       .from('bills')
       .update({ is_paid: newStatus, paid_at: newStatus ? new Date().toISOString() : null })
       .eq('id', billId)
-      .eq('user_id', user.id);
+      .eq('user_id', user.uid);
     if (updErr) throw new Error(`Gagal memperbarui status tagihan: ${updErr.message}`);
 
     return newStatus;
@@ -697,7 +739,7 @@ export const dbService = {
       .from('bills')
       .delete()
       .eq('id', billId)
-      .eq('user_id', user.id);
+      .eq('user_id', user.uid);
 
     if (error) throw new Error(`Gagal menghapus tagihan: ${error.message}`);
   },
@@ -708,7 +750,7 @@ export const dbService = {
     const { data, error } = await client
       .from('budgets')
       .select('*')
-      .eq('user_id', user.id)
+      .eq('user_id', user.uid)
       .eq('month', month);
 
     if (error) throw new Error(`Gagal memuat anggaran: ${error.message}`);
@@ -719,7 +761,7 @@ export const dbService = {
     const { client, user } = await requireAuthSession(uid);
     const { error } = await client.from('budgets').upsert(
       {
-        user_id: user.id,
+        user_id: user.uid,
         category_name: categoryName,
         month,
         amount,

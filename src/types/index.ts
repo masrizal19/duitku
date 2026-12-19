@@ -5,7 +5,7 @@ export type TransactionType = 'in' | 'out';
 export type DebtType = 'utang' | 'piutang';
 
 export interface Profile {
-  id: string; // auth.users UUID
+  id: string; // Firebase Auth UID (TEXT)
   full_name: string;
   email: string;
   avatar_url: string | null;
