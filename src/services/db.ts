@@ -9,6 +9,7 @@ import {
   apiConfigError,
   setStoredApiToken,
   testApiConnection,
+  unwrapApiArray,
 } from '../lib/api';
 import {
   Wallet,
@@ -270,17 +271,15 @@ export const dbService = {
   // 2. WALLETS (DOMPET & REKENING)
   async getWallets(uid: string): Promise<Wallet[]> {
     const user = await getVerifiedFirebaseSession(uid);
-    const data = await apiRequest<Wallet[]>('/wallets.php', {
+    const payload = await apiRequest<Wallet[] | { ok?: boolean; data?: Wallet[] }>('/wallets.php', {
       method: 'GET',
       expectedUid: user.uid,
     });
-    return Array.isArray(data)
-      ? data.map((w) => ({
-          ...w,
-          initial_balance: Number(w.initial_balance || 0),
-          is_priority: Boolean(w.is_priority),
-        }))
-      : [];
+    return unwrapApiArray<Wallet>(payload).map((w) => ({
+      ...w,
+      initial_balance: Number(w.initial_balance || 0),
+      is_priority: Boolean(w.is_priority),
+    }));
   },
 
   async getAccounts(uid: string): Promise<Wallet[]> {
@@ -337,38 +336,75 @@ export const dbService = {
     amount: number
   ): Promise<void> {
     const user = await getVerifiedFirebaseSession(uid);
+    if (!fromWalletId || !toWalletId || fromWalletId === toWalletId) {
+      throw new Error('Pilih dua dompet berbeda untuk transfer.');
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('Nominal transfer harus lebih dari 0.');
+    }
+
+    const wallets = await this.getWallets(user.uid);
+    const fromName = wallets.find((w) => w.id === fromWalletId)?.name || 'Dompet Asal';
+    const toName = wallets.find((w) => w.id === toWalletId)?.name || 'Dompet Tujuan';
     const dateStr = new Date().toISOString().split('T')[0];
     const timeStr = new Date().toLocaleTimeString('id-ID', {
       hour: '2-digit',
       minute: '2-digit',
     });
 
-    await apiRequest('/transfers.php', {
+    const outTx = await apiRequest<Transaction>('/transactions.php', {
       method: 'POST',
       expectedUid: user.uid,
       body: {
-        from_wallet_id: fromWalletId,
-        to_wallet_id: toWalletId,
+        wallet_id: fromWalletId,
+        category_name: 'Transfer',
+        type: 'out',
         amount,
+        title: `Transfer ke ${toName}`,
         date: dateStr,
         time: timeStr,
       },
     });
+
+    try {
+      await apiRequest<Transaction>('/transactions.php', {
+        method: 'POST',
+        expectedUid: user.uid,
+        body: {
+          wallet_id: toWalletId,
+          category_name: 'Transfer',
+          type: 'in',
+          amount,
+          title: `Transfer dari ${fromName}`,
+          date: dateStr,
+          time: timeStr,
+        },
+      });
+    } catch (err) {
+      if (outTx?.id) {
+        await apiRequest(`/transactions.php?id=${encodeURIComponent(outTx.id)}`, {
+          method: 'DELETE',
+          expectedUid: user.uid,
+        }).catch(() => {});
+      }
+      throw err;
+    }
   },
 
   // 3. CATEGORIES
   async getCategories(uid: string): Promise<Category[]> {
     const user = await getVerifiedFirebaseSession(uid);
-    const data = await apiRequest<Category[]>('/categories.php', {
-      method: 'GET',
-      expectedUid: user.uid,
-    });
-    return Array.isArray(data)
-      ? data.map((c) => ({
-          ...c,
-          budget: c.budget !== null && c.budget !== undefined ? Number(c.budget) : undefined,
-        }))
-      : [];
+    const payload = await apiRequest<Category[] | { ok?: boolean; data?: Category[] }>(
+      '/categories.php',
+      {
+        method: 'GET',
+        expectedUid: user.uid,
+      }
+    );
+    return unwrapApiArray<Category>(payload).map((c) => ({
+      ...c,
+      budget: c.budget !== null && c.budget !== undefined ? Number(c.budget) : undefined,
+    }));
   },
 
   async createCategory(
@@ -422,17 +458,15 @@ export const dbService = {
   // 4. TRANSACTIONS
   async getTransactions(uid: string): Promise<Transaction[]> {
     const user = await getVerifiedFirebaseSession(uid);
-    const data = await apiRequest<any[]>('/transactions.php', {
+    const payload = await apiRequest<any[] | { ok?: boolean; data?: any[] }>('/transactions.php', {
       method: 'GET',
       expectedUid: user.uid,
     });
-    return Array.isArray(data)
-      ? data.map((t) => ({
-          ...t,
-          amount: Number(t.amount || 0),
-          account_id: t.wallet_id || t.account_id,
-        }))
-      : [];
+    return unwrapApiArray<any>(payload).map((t) => ({
+      ...t,
+      amount: Number(t.amount || 0),
+      account_id: t.wallet_id || t.account_id,
+    }));
   },
 
   async createTransaction(
@@ -477,32 +511,31 @@ export const dbService = {
   // 5. DEBTS & CICILAN
   async getDebts(uid: string): Promise<Debt[]> {
     const user = await getVerifiedFirebaseSession(uid);
-    const data = await apiRequest<Debt[]>('/debts.php', {
+    const payload = await apiRequest<Debt[] | { ok?: boolean; data?: Debt[] }>('/debts.php', {
       method: 'GET',
       expectedUid: user.uid,
     });
-    return Array.isArray(data)
-      ? data.map((d) => ({
-          ...d,
-          amount: Number(d.amount || 0),
-          is_paid: Boolean(d.is_paid),
-        }))
-      : [];
+    return unwrapApiArray<Debt>(payload).map((d) => ({
+      ...d,
+      amount: Number(d.amount || 0),
+      is_paid: Boolean(d.is_paid),
+    }));
   },
 
   async getDebtPayments(uid: string, debtId?: string): Promise<DebtPayment[]> {
     const user = await getVerifiedFirebaseSession(uid);
     const query = debtId ? `?debt_id=${encodeURIComponent(debtId)}` : '';
-    const data = await apiRequest<DebtPayment[]>(`/debt-payments.php${query}`, {
-      method: 'GET',
-      expectedUid: user.uid,
-    });
-    return Array.isArray(data)
-      ? data.map((p) => ({
-          ...p,
-          amount: Number(p.amount || 0),
-        }))
-      : [];
+    const payload = await apiRequest<DebtPayment[] | { ok?: boolean; data?: DebtPayment[] }>(
+      `/debt-payments.php${query}`,
+      {
+        method: 'GET',
+        expectedUid: user.uid,
+      }
+    );
+    return unwrapApiArray<DebtPayment>(payload).map((p) => ({
+      ...p,
+      amount: Number(p.amount || 0),
+    }));
   },
 
   async createDebt(uid: string, debt: Omit<Debt, 'id' | 'user_id' | 'is_paid'>): Promise<Debt> {
@@ -571,17 +604,15 @@ export const dbService = {
   // 6. BILLS
   async getBills(uid: string): Promise<Bill[]> {
     const user = await getVerifiedFirebaseSession(uid);
-    const data = await apiRequest<Bill[]>('/bills.php', {
+    const payload = await apiRequest<Bill[] | { ok?: boolean; data?: Bill[] }>('/bills.php', {
       method: 'GET',
       expectedUid: user.uid,
     });
-    return Array.isArray(data)
-      ? data.map((b) => ({
-          ...b,
-          amount: Number(b.amount || 0),
-          is_paid: Boolean(b.is_paid),
-        }))
-      : [];
+    return unwrapApiArray<Bill>(payload).map((b) => ({
+      ...b,
+      amount: Number(b.amount || 0),
+      is_paid: Boolean(b.is_paid),
+    }));
   },
 
   async createBill(uid: string, bill: Omit<Bill, 'id' | 'user_id' | 'is_paid'>): Promise<Bill> {
@@ -619,16 +650,17 @@ export const dbService = {
   // 7. BUDGETS
   async getBudgets(uid: string, month: string): Promise<Budget[]> {
     const user = await getVerifiedFirebaseSession(uid);
-    const data = await apiRequest<Budget[]>(`/budgets.php?month=${encodeURIComponent(month)}`, {
-      method: 'GET',
-      expectedUid: user.uid,
-    });
-    return Array.isArray(data)
-      ? data.map((b) => ({
-          ...b,
-          amount: Number(b.amount || 0),
-        }))
-      : [];
+    const payload = await apiRequest<Budget[] | { ok?: boolean; data?: Budget[] }>(
+      `/budgets.php?month=${encodeURIComponent(month)}`,
+      {
+        method: 'GET',
+        expectedUid: user.uid,
+      }
+    );
+    return unwrapApiArray<Budget>(payload).map((b) => ({
+      ...b,
+      amount: Number(b.amount || 0),
+    }));
   },
 
   async setBudget(uid: string, categoryName: string, month: string, amount: number): Promise<void> {

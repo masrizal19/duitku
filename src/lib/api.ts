@@ -55,6 +55,19 @@ export function clearStoredApiToken(): void {
   }
 }
 
+export function unwrapApiArray<T>(payload: unknown): T[] {
+  if (Array.isArray(payload)) {
+    return payload as T[];
+  }
+  if (payload && typeof payload === 'object' && 'data' in payload) {
+    const inner = (payload as { data?: unknown }).data;
+    if (Array.isArray(inner)) {
+      return inner as T[];
+    }
+  }
+  return [];
+}
+
 function isVerifiedFirebaseUser(user: User): boolean {
   if (user.emailVerified) return true;
   return !user.providerData.some((p) => p.providerId === 'password');
@@ -216,7 +229,7 @@ export async function apiRequest<T>(
   }
 
   const rawText = await response.text();
-  let parsed: any = null;
+  let parsed: unknown = null;
   if (rawText) {
     try {
       parsed = JSON.parse(rawText);
@@ -228,20 +241,25 @@ export async function apiRequest<T>(
     }
   }
 
-  if (!response.ok || parsed?.ok === false) {
+  const envelope =
+    parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as { ok?: boolean; data?: unknown; message?: string; error?: string })
+      : null;
+
+  if (!response.ok || envelope?.ok === false) {
     const errMsg =
-      parsed?.message ||
-      parsed?.error ||
+      envelope?.message ||
+      envelope?.error ||
       `Permintaan API gagal (${response.status} ${response.statusText})`;
     throw new Error(errMsg);
   }
 
-  if (returnRaw) {
+  if (returnRaw || Array.isArray(parsed)) {
     return parsed as T;
   }
 
-  if (parsed && typeof parsed === 'object' && 'data' in parsed && parsed.data !== undefined) {
-    return parsed.data as T;
+  if (envelope && 'data' in envelope && envelope.data !== undefined) {
+    return envelope.data as T;
   }
 
   return parsed as T;
@@ -278,7 +296,11 @@ export async function testApiConnection(): Promise<{ ok: boolean; message: strin
       cache: 'no-store',
     });
 
-    const data = await res.json().catch(() => null);
+    const payload = await res.json().catch(() => null);
+    const data =
+      payload && typeof payload === 'object' && 'data' in payload && payload.data && typeof payload.data === 'object'
+        ? { ...payload, ...(payload.data as Record<string, unknown>) }
+        : payload;
 
     if (!res.ok || data?.ok === false || data?.database === 'error' || data?.status === 'error') {
       return {
