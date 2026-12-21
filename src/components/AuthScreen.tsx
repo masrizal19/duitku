@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { authService } from '../services/auth';
 import { isFirebaseConfigured, firebaseConfigError } from '../lib/firebase';
-import { isApiConfigured, apiConfigError, testApiConnection } from '../lib/api';
+import { isApiConfigured, apiConfigError } from '../lib/api';
 import { Icon } from './Icon';
 
 interface AuthScreenProps {
@@ -18,7 +18,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
-  const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
 
   const isAppConfigured = isFirebaseConfigured && isApiConfigured;
   const configErrorMessage = !isFirebaseConfigured
@@ -26,23 +25,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
     : !isApiConfigured
     ? apiConfigError
     : null;
-
-  useEffect(() => {
-    let active = true;
-    if (!isApiConfigured) {
-      setApiHealthy(false);
-      return;
-    }
-
-    testApiConnection().then((res) => {
-      if (!active) return;
-      setApiHealthy(res.ok);
-    });
-
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const mapAuthError = (err: any): { message: string; unverified?: boolean } => {
     const code = err?.code || '';
@@ -264,16 +246,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
       ? 'Lupa Kata Sandi'
       : 'Masuk ke DUITKU';
 
-  const badgeText = !isAppConfigured
-    ? '● Config Error'
-    : apiHealthy === true
-    ? '● cPanel MySQL API'
-    : apiHealthy === false
-    ? '● API Offline'
-    : '● Memeriksa API...';
-
-  const badgeClass = !isAppConfigured || apiHealthy === false ? 'rd' : 'lm';
-
   return (
     <div id="auth">
       <div className="ax">
@@ -292,7 +264,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
         <div className="ar" id="af">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
             <h2>{heading}</h2>
-            <em className={`bdg ${badgeClass}`}>{badgeText}</em>
           </div>
 
           {!isAppConfigured && configErrorMessage && (

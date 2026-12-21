@@ -136,7 +136,7 @@ export default function App() {
       setBills(blls);
     } catch (err: any) {
       setAuthLoadError(
-        err?.message || 'Gagal memuat profil dan data keuangan dari server API DUITKU.'
+        err?.message || 'Gagal memuat data akun. Silakan coba lagi.'
       );
     } finally {
       setLoading(false);
@@ -219,7 +219,34 @@ export default function App() {
       setTransactions((prev) => prev.filter((t) => t.id !== txId));
       showToast('Transaksi dihapus');
     } catch (err: any) {
-      alert('Gagal menghapus transaksi: ' + (err.message || 'Error'));
+      showToast('Gagal menghapus transaksi: ' + (err.message || 'Error'));
+    }
+  };
+
+  // Handler: Hapus Massal Transaksi Terpilih
+  const handleBulkDeleteTransactions = async (txIds: string[]) => {
+    if (!user || txIds.length === 0) return;
+    try {
+      await dbService.deleteTransactions(user.uid, txIds);
+      const idSet = new Set(txIds);
+      setTransactions((prev) => prev.filter((t) => !idSet.has(t.id)));
+      showToast(`${txIds.length} transaksi dihapus`);
+    } catch (err: any) {
+      showToast('Gagal menghapus transaksi terpilih: ' + (err.message || 'Error'));
+      throw err;
+    }
+  };
+
+  // Handler: Reset Seluruh Data Transaksi / Keuangan Pengguna
+  const handleResetAllData = async () => {
+    if (!user) return;
+    try {
+      await dbService.resetAllData(user.uid, 'RESET_DUITKU');
+      await loadAuthenticatedUserData(user);
+      showToast('Data DUITKU berhasil direset');
+    } catch (err: any) {
+      showToast('Gagal mereset data: ' + (err.message || 'Error'));
+      throw err;
     }
   };
 
@@ -460,18 +487,18 @@ export default function App() {
     );
   }
 
-  // Tampilkan loading screen saat memeriksa sesi atau memuat data akun dari server API
+  // Tampilkan loading screen bersih dengan logo DUITKU dan spinner
   if (loading) {
     return (
-      <div id="auth" style={{ display: 'grid', placeItems: 'center', minHeight: '100vh', background: 'var(--sf)' }}>
-        <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px' }}>
-          <div className="lgm" style={{ width: '56px', height: '56px', borderRadius: '18px' }}>
-            <Icon name="wallet" />
+      <div className="app-loader" role="status" aria-label="Memuat DUITKU">
+        <div className="app-loader-inner">
+          <div className="app-loader-brand">
+            <span className="app-spinner" aria-hidden="true" />
+            <div className="lgm app-loader-logo">
+              <Icon name="wallet" />
+            </div>
           </div>
-          <h2 style={{ fontSize: '24px', fontWeight: 800, color: 'var(--ink)', margin: 0 }}>DUITKU</h2>
-          <p style={{ color: 'var(--mut)', fontSize: '14px', margin: 0 }}>
-            {user ? 'Menghubungkan ke server API DUITKU...' : 'Memeriksa sesi Firebase Auth...'}
-          </p>
+          <h2 className="app-loader-title">DUITKU</h2>
         </div>
       </div>
     );
@@ -609,6 +636,8 @@ export default function App() {
               accounts={accounts}
               onNavigate={navigateTo}
               onDeleteTransaction={handleDeleteTransaction}
+              onDeleteTransactions={handleBulkDeleteTransactions}
+              onResetAllData={handleResetAllData}
             />
           )}
 

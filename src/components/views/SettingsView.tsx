@@ -1,9 +1,7 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Profile, UserSettings, DatabaseStatus } from '../../types';
+import React, { useState, useRef } from 'react';
+import { Profile, UserSettings } from '../../types';
 import { Icon } from '../Icon';
 import { ini } from '../../utils/formatters';
-import { dbService } from '../../services/db';
-import { API_BASE_URL } from '../../lib/api';
 
 interface SettingsViewProps {
   profile: Profile | null;
@@ -24,41 +22,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const [name, setName] = useState(profile?.name || '');
   const [isSaved, setIsSaved] = useState(false);
-  const [dbStatus, setDbStatus] = useState<DatabaseStatus>({
-    isConfigured: false,
-    isConnected: false,
-    message: 'Memeriksa status API /health.php...',
-  });
-  const [isCheckingDb, setIsCheckingDb] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const settings = profile?.settings || { notif: 1, kunci: 0, ringkas: 1, tgt: 1 };
-
-  const checkConnection = async () => {
-    setIsCheckingDb(true);
-    try {
-      const status = await dbService.getConnectionStatus();
-      setDbStatus(status);
-      if (status.isConnected) {
-        onToast('API & MySQL cPanel terhubung!');
-      } else {
-        onToast(status.message);
-      }
-    } catch (err: any) {
-      setDbStatus({
-        isConfigured: false,
-        isConnected: false,
-        message: err.message || 'Koneksi gagal',
-        lastChecked: new Date().toLocaleTimeString('id-ID'),
-      });
-    } finally {
-      setIsCheckingDb(false);
-    }
-  };
-
-  useEffect(() => {
-    checkConnection();
-  }, []);
 
   const handleToggle = (key: keyof UserSettings) => {
     const newSettings = { ...settings, [key]: settings[key] ? 0 : 1 };
@@ -129,7 +95,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="ph rv">
         <div>
           <h1>Pengaturan</h1>
-          <p>Sesuaikan DUITKU dan pantau koneksi API &amp; database MySQL cPanel</p>
+          <p>Sesuaikan profil dan preferensi aplikasi DUITKU</p>
         </div>
       </div>
 
@@ -224,70 +190,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </form>
         </div>
 
-        {/* CARD PREFERENSI & KONEKSI cPanel MySQL API */}
+        {/* CARD PREFERENSI */}
         <div className="card rv">
           <div className="ch">
-            <h3>Status cPanel MySQL API</h3>
-            <em className={`bdg ${dbStatus.isConnected ? 'lm' : 'rd'}`} style={{ margin: 0 }}>
-              {dbStatus.isConnected ? '● MySQL Terhubung' : '● API Offline'}
-            </em>
-          </div>
-
-          {/* STATUS KONEKSI API /health.php DETAIL */}
-          <div
-            style={{
-              padding: '16px',
-              borderRadius: '20px',
-              background: 'var(--gh)',
-              display: 'grid',
-              gap: '10px',
-              marginBottom: '16px',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <b>cPanel MySQL API (GET /health.php):</b>
-                <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--mut)' }}>
-                  {dbStatus.message}
-                </p>
-              </div>
-              <button
-                type="button"
-                className="chip on"
-                onClick={checkConnection}
-                disabled={isCheckingDb}
-                style={{ flexShrink: 0 }}
-              >
-                <Icon name="history" />
-                {isCheckingDb ? 'Memeriksa...' : 'Cek Ulang'}
-              </button>
-            </div>
-
-            {dbStatus.lastChecked && (
-              <small style={{ color: 'var(--mut)', fontSize: '11px' }}>
-                Pemeriksaan terakhir: {dbStatus.lastChecked} ({API_BASE_URL}/health.php)
-              </small>
-            )}
-
-            {!dbStatus.isConnected && (
-              <div
-                style={{
-                  fontSize: '12px',
-                  color: 'var(--ink)',
-                  background: 'var(--ct)',
-                  padding: '10px 12px',
-                  borderRadius: '12px',
-                  lineHeight: '1.4',
-                }}
-              >
-                💡 <strong>Panduan Setup:</strong> Pastikan endpoint{' '}
-                <code>{API_BASE_URL}/health.php</code> aktif dan terhubung ke database MySQL cPanel{' '}
-                <code>mkversem_database-duitku</code>.
-              </div>
-            )}
-          </div>
-
-          <div className="ch" style={{ marginTop: '10px' }}>
             <h3>Preferensi Aplikasi</h3>
           </div>
 
@@ -329,7 +234,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Keluar dari akun
           </button>
 
-          <div className="ver">DUITKU Web v2.5.0 — Firebase + MySQL API</div>
+          <div className="ver">DUITKU Web v2.5.0</div>
         </div>
       </div>
     </div>

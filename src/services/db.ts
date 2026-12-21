@@ -508,6 +508,34 @@ export const dbService = {
     });
   },
 
+  async deleteTransactions(uid: string, txIds: string[]): Promise<void> {
+    const user = await getVerifiedFirebaseSession(uid);
+    const uniqueIds = Array.from(new Set(txIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return;
+
+    await Promise.all(
+      uniqueIds.map((txId) =>
+        apiRequest(`/transactions.php?id=${encodeURIComponent(txId)}`, {
+          method: 'DELETE',
+          expectedUid: user.uid,
+        })
+      )
+    );
+  },
+
+  async resetAllData(uid: string, confirm: string): Promise<void> {
+    const user = await getVerifiedFirebaseSession(uid);
+    if (confirm !== 'RESET_DUITKU') {
+      throw new Error('Konfirmasi reset tidak valid.');
+    }
+
+    await apiRequest('/reset.php', {
+      method: 'POST',
+      expectedUid: user.uid,
+      body: { confirm },
+    });
+  },
+
   // 5. DEBTS & CICILAN
   async getDebts(uid: string): Promise<Debt[]> {
     const user = await getVerifiedFirebaseSession(uid);

@@ -140,7 +140,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <p>Semua uangmu, terbaca jelas dalam satu layar</p>
         </div>
         <div className="pr w-full sm:w-auto">
-          <span className="live">Live sync</span>
           <div
             className="seg grid grid-cols-3 w-full sm:w-auto"
             style={{
