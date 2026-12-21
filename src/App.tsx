@@ -555,7 +555,7 @@ export default function App() {
   const initials = profile?.name ? ini(profile.name) : '?';
 
   return (
-    <div className="app">
+    <div className="app overflow-x-clip">
       {/* SIDEBAR NAVIGATION */}
       <Sidebar
         currentPage={currentPage}
@@ -567,9 +567,9 @@ export default function App() {
       />
 
       {/* MAIN VIEW AREA */}
-      <main>
+      <main className="w-full min-w-0 mx-auto max-w-4xl lg:max-w-6xl pb-24 md:pb-12 px-3.5 sm:px-5 lg:px-8">
         {/* MOBILE TOP BAR */}
-        <div className="mt">
+        <div className="mt md:hidden">
           <div className="lg">
             <div className="lgm">
               <Icon name="wallet" />

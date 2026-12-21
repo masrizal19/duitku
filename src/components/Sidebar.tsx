@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { PAGES } from '../utils/constants';
 import { Icon } from './Icon';
 import { ini } from '../utils/formatters';
@@ -27,23 +27,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
     transform: 'translateY(0px)',
   });
 
-  useEffect(() => {
+  const syncIndicator = useCallback(() => {
     if (!navRef.current) return;
     const activeBtn = navRef.current.querySelector('button.on') as HTMLElement | null;
-    if (activeBtn) {
+    if (activeBtn && activeBtn.offsetHeight > 0) {
       setIndStyle({
         height: activeBtn.offsetHeight,
         transform: `translateY(${activeBtn.offsetTop}px)`,
       });
     }
-  }, [currentPage]);
+  }, []);
+
+  useEffect(() => {
+    syncIndicator();
+  }, [currentPage, syncIndicator]);
+
+  useEffect(() => {
+    window.addEventListener('resize', syncIndicator);
+    const navEl = navRef.current;
+    const observer =
+      typeof ResizeObserver !== 'undefined' && navEl
+        ? new ResizeObserver(() => syncIndicator())
+        : null;
+    if (observer && navEl) observer.observe(navEl);
+
+    return () => {
+      window.removeEventListener('resize', syncIndicator);
+      observer?.disconnect();
+    };
+  }, [syncIndicator]);
 
   const initials = profile?.name ? ini(profile.name) : '?';
 
   return (
-    <aside className="sb">
+    <aside className="sb hidden md:flex" aria-label="Navigasi utama">
       <div className="lg">
-        <div className="lgm">
+        <div className="lgm" title="DUITKU">
           <Icon name="wallet" />
         </div>
         <span className="lgt">DUITKU</span>
@@ -63,6 +82,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className={currentPage === k ? 'on' : ''}
             onClick={() => onNavigate(k as ViewPage)}
             data-v={k}
+            title={n}
+            aria-label={n}
+            aria-current={currentPage === k ? 'page' : undefined}
           >
             <Icon name={i} />
             <span>{n}</span>
@@ -71,7 +93,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       <div className="sbf">
-        <div className="uc">
+        <div className="uc" title={profile?.name || 'Pengguna'}>
           <div
             className="av"
             id="sav"
@@ -89,7 +111,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             id="thb"
             onClick={onToggleTheme}
-            aria-label="Ganti tema"
+            aria-label={theme === 'dark' ? 'Ganti ke tema terang' : 'Ganti ke tema gelap'}
+            title={theme === 'dark' ? 'Tema terang' : 'Tema gelap'}
           >
             <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
           </button>
@@ -97,6 +120,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             id="lob"
             onClick={onLogout}
             aria-label="Keluar"
+            title="Keluar"
           >
             <Icon name="out" />
           </button>

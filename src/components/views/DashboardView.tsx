@@ -132,17 +132,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const getWalletName = (id?: string) => (id ? accounts.find((a) => a.id === id)?.name || '-' : '-');
 
   return (
-    <div>
+    <div className="w-full min-w-0">
       <div className="ph rv">
-        <div>
+        <div className="min-w-0">
           <span className="kick">Dashboard pribadi</span>
           <h1>Ringkasan Keuangan</h1>
           <p>Semua uangmu, terbaca jelas dalam satu layar</p>
         </div>
-        <div className="pr">
+        <div className="pr w-full sm:w-auto">
           <span className="live">Live sync</span>
           <div
-            className="seg"
+            className="seg grid grid-cols-3 w-full sm:w-auto"
             style={{
               // @ts-ignore
               '--n': 3,
@@ -153,7 +153,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {(['Harian', 'Mingguan', 'Bulanan'] as const).map((p) => (
               <button
                 key={p}
-                className={period === p ? 'on' : ''}
+                className={`${period === p ? 'on' : ''} whitespace-nowrap truncate`}
                 onClick={() => setPeriod(p)}
               >
                 {p}
@@ -164,220 +164,221 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       <div className="dash">
-        <div className="stack">
-          {/* HERO SALDO */}
-          <section className="hero rv">
-            <div className="glow g1" />
-            <div className="glow g2" />
-            <div className="hrow">
-              <span className="cap">Total saldo aktif</span>
-              <button
-                className="eye"
-                onClick={onToggleHide}
-                aria-label="Tampilkan atau sembunyikan saldo"
-              >
-                <Icon name={hideBalance ? 'eyeoff' : 'eye'} />
-              </button>
-            </div>
-            <div className="big">{hideBalance ? 'Rp ••••••' : rp(totalBalance)}</div>
-            <div className="hfoot">
-              <div>
-                <span className="cap sm">{periodLabel}</span>
-                <div className="hv">
-                  <Icon name="down" />
-                  <span>{hideBalance ? 'Rp ••••••' : rp(getPeriodSpend())}</span>
-                </div>
-              </div>
-
-              <div className="spark" title="Pengeluaran 9 sampai 14 Nov">
-                {days.map((d, i) => (
-                  <i
-                    key={d}
-                    className={d === TODAY ? 't' : ''}
-                    style={{
-                      // @ts-ignore
-                      '--h': `${Math.max(10, (daySpends[i] / maxSpend) * 100)}%`,
-                      animationDelay: `${i * 60}ms`,
-                    }}
-                  />
-                ))}
-              </div>
-
-              <button
-                className="btn lime"
-                onClick={() => onNavigate('tambah')}
-              >
-                <Icon name="plus" />
-                Tambah
-              </button>
-            </div>
-          </section>
-
-          {/* STATS MINI CARDS */}
-          <div className="stats rv">
-            <div className="mini">
-              <div className="mi in">
-                <Icon name="up2" />
-              </div>
-              <div>
-                <small>Pemasukan</small>
-                <b>{rp(totalIncome)}</b>
+        {/* TOP FULL-WIDTH: HERO SALDO */}
+        <section className="hero rv overflow-hidden p-5 sm:p-6 lg:p-7">
+          <div className="glow g1" />
+          <div className="glow g2" />
+          <div className="hrow">
+            <span className="cap">Total saldo aktif</span>
+            <button
+              className="eye"
+              onClick={onToggleHide}
+              aria-label="Tampilkan atau sembunyikan saldo"
+            >
+              <Icon name={hideBalance ? 'eyeoff' : 'eye'} />
+            </button>
+          </div>
+          <div className="big tabular-nums">{hideBalance ? 'Rp ••••••' : rp(totalBalance)}</div>
+          <div className="hfoot">
+            <div className="min-w-0">
+              <span className="cap sm">{periodLabel}</span>
+              <div className="hv tabular-nums">
+                <Icon name="down" />
+                <span>{hideBalance ? 'Rp ••••••' : rp(getPeriodSpend())}</span>
               </div>
             </div>
 
-            <div className="mini">
-              <div className="mi out">
-                <Icon name="down2" />
-              </div>
-              <div>
-                <small>Pengeluaran</small>
-                <b>{rp(totalExpense)}</b>
-              </div>
+            <div className="spark" title="Pengeluaran 9 sampai 14 Nov">
+              {days.map((d, i) => (
+                <i
+                  key={d}
+                  className={d === TODAY ? 't' : ''}
+                  style={{
+                    // @ts-ignore
+                    '--h': `${Math.max(10, (daySpends[i] / maxSpend) * 100)}%`,
+                    animationDelay: `${i * 60}ms`,
+                  }}
+                />
+              ))}
             </div>
 
-            <div className="mini">
-              <div className="mi pe">
-                <Icon name="receipt" />
-              </div>
-              <div>
-                <small>{pendingBills.length} tagihan tertunda</small>
-                <b>{rp(pendingBillsSum)}</b>
-              </div>
+            <button
+              className="btn lime shrink-0"
+              onClick={() => onNavigate('tambah')}
+            >
+              <Icon name="plus" />
+              Tambah
+            </button>
+          </div>
+        </section>
+
+        {/* TOP FULL-WIDTH: STATS MINI CARDS */}
+        <div className="stats rv grid grid-cols-1 md:grid-cols-3 gap-3.5 lg:gap-4">
+          <div className="mini">
+            <div className="mi in">
+              <Icon name="up2" />
+            </div>
+            <div className="min-w-0">
+              <small>Pemasukan</small>
+              <b className="tabular-nums">{rp(totalIncome)}</b>
             </div>
           </div>
 
-          {/* AGENDA TRANSAKSI */}
-          <section className="card rv" id="agd">
-            <div className="ch">
-              <h3>
-                Agenda {dshort(selectedDay)}, {selectedDay} Nov
-              </h3>
-              <span>
-                {agendaTxs.length} transaksi{selectedDay === TODAY ? ' · hari ini' : ''}
-              </span>
+          <div className="mini">
+            <div className="mi out">
+              <Icon name="down2" />
             </div>
-
-            <div className="chips sc" style={{ marginBottom: '10px' }}>
-              {days.map((d) => (
-                <button
-                  key={d}
-                  className={`chip ${d === selectedDay ? 'on' : ''}`}
-                  onClick={() => setSelectedDay(d)}
-                >
-                  {dshort(d)} {d}
-                </button>
-              ))}
+            <div className="min-w-0">
+              <small>Pengeluaran</small>
+              <b className="tabular-nums">{rp(totalExpense)}</b>
             </div>
+          </div>
 
-            {agendaTxs.length > 0 ? (
-              agendaTxs.map((t) => (
-                <div key={t.id} className="row nd">
-                  <div className={`ico ${t.type === 'in' ? 'in' : ''}`}>
-                    <Icon name={catIc(t.category_name)} />
-                  </div>
-                  <div className="rm">
-                    <b>{t.title}</b>
-                    <small>
-                      {t.category_name} · {getWalletName(t.account_id)} · {t.time || '12:00'}
-                    </small>
-                  </div>
-                  <div className={`amt ${t.type === 'in' ? 'in' : 'out'}`}>
-                    {t.type === 'in' ? '+' : '-'}
-                    {rp(t.amount)}
-                  </div>
-                </div>
-              ))
-            ) : (
-              <div className="empty">Tidak ada transaksi di hari ini.</div>
-            )}
-          </section>
+          <div className="mini">
+            <div className="mi pe">
+              <Icon name="receipt" />
+            </div>
+            <div className="min-w-0">
+              <small>{pendingBills.length} tagihan tertunda</small>
+              <b className="tabular-nums">{rp(pendingBillsSum)}</b>
+            </div>
+          </div>
         </div>
 
-        <div className="stack">
-          {/* KALENDER */}
-          <section className="card rv">
-            <div className="ch">
-              <h3>November 2026</h3>
-              <span>
-                <Icon name="cal" />
-              </span>
-            </div>
-            <div className="cal">
-              {['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'].map((day) => (
-                <i key={day}>{day}</i>
-              ))}
-              {calendarCells}
-            </div>
-          </section>
+        {/* LOWER 2-COLUMN DESKTOP GRID: (LEFT: AGENDA + TAGIHAN | RIGHT: KALENDER + UTANG) */}
+        <div className="dash-lower grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+          {/* KOLOM KIRI: AGENDA + DAFTAR TAGIHAN */}
+          <div className="stack">
+            <section className="card rv" id="agd">
+              <div className="ch">
+                <h3>
+                  Agenda {dshort(selectedDay)}, {selectedDay} Nov
+                </h3>
+                <span className="shrink-0">
+                  {agendaTxs.length} transaksi{selectedDay === TODAY ? ' · hari ini' : ''}
+                </span>
+              </div>
 
-          {/* DAFTAR TAGIHAN */}
-          <section className="card rv">
-            <div className="ch">
-              <h3>Daftar Tagihan</h3>
-              <span className="bdg" style={{ margin: 0 }}>
-                {pendingBills.length} tertunda
-              </span>
-            </div>
-            {bills.length > 0 ? (
-              bills.map((b) => (
-                <button
-                  key={b.id}
-                  className={`chk ${b.is_paid ? 'd' : ''}`}
-                  onClick={() => onToggleBill(b.id)}
-                >
-                  <span className="o">{b.is_paid && <Icon name="check" />}</span>
-                  <span>
-                    <b>{b.title}</b>
-                    <small>{b.is_paid ? 'Lunas terverifikasi' : `Jatuh tempo ${b.due_date}`}</small>
-                  </span>
-                  <span className="ca">{rp(b.amount)}</span>
-                </button>
-              ))
-            ) : (
-              <div className="empty">Belum ada tagihan.</div>
-            )}
-          </section>
+              <div className="chips sc no-scrollbar snap-x" style={{ marginBottom: '10px' }}>
+                {days.map((d) => (
+                  <button
+                    key={d}
+                    className={`chip shrink-0 min-w-[68px] snap-start ${d === selectedDay ? 'on' : ''}`}
+                    onClick={() => setSelectedDay(d)}
+                  >
+                    {dshort(d)} {d}
+                  </button>
+                ))}
+              </div>
 
-          {/* UTANG & PIUTANG TERDEKAT */}
-          <section className="card rv">
-            <div className="ch">
-              <h3>Utang &amp; Piutang Terdekat</h3>
-              <button className="link" onClick={() => onNavigate('utang')}>
-                Lihat semua
-              </button>
-            </div>
-            {sortedDebts.length > 0 ? (
-              sortedDebts.map((d) => (
-                <div key={d.id} className="dbt">
-                  <div className="l">
-                    <div className={`ico ${d.type === 'utang' ? 'neg' : 'gr'}`}>
-                      {ini(d.person)}
+              {agendaTxs.length > 0 ? (
+                agendaTxs.map((t) => (
+                  <div key={t.id} className="row nd">
+                    <div className={`ico ${t.type === 'in' ? 'in' : ''}`}>
+                      <Icon name={catIc(t.category_name)} />
                     </div>
                     <div className="rm">
-                      <b>
-                        {d.person}
-                        <em className={`bdg ${d.type === 'utang' ? 'rd' : 'lm'}`}>
-                          {d.type === 'utang' ? 'Utang saya' : 'Piutang'}
-                        </em>
-                      </b>
+                      <b>{t.title}</b>
                       <small>
-                        {d.note} · {d.due_date}
+                        {t.category_name} · {getWalletName(t.account_id)} · {t.time || '12:00'}
                       </small>
                     </div>
+                    <div className={`amt tabular-nums ${t.type === 'in' ? 'in' : 'out'}`}>
+                      {t.type === 'in' ? '+' : '-'}
+                      {rp(t.amount)}
+                    </div>
                   </div>
-                  <div
-                    className={`amt ${d.is_paid ? '' : d.type === 'utang' ? 'out' : ''}`}
-                    style={d.is_paid ? { textDecoration: 'line-through', opacity: 0.6 } : {}}
+                ))
+              ) : (
+                <div className="empty">Tidak ada transaksi di hari ini.</div>
+              )}
+            </section>
+
+            <section className="card rv">
+              <div className="ch">
+                <h3>Daftar Tagihan</h3>
+                <span className="bdg shrink-0" style={{ margin: 0 }}>
+                  {pendingBills.length} tertunda
+                </span>
+              </div>
+              {bills.length > 0 ? (
+                bills.map((b) => (
+                  <button
+                    key={b.id}
+                    className={`chk ${b.is_paid ? 'd' : ''}`}
+                    onClick={() => onToggleBill(b.id)}
                   >
-                    {rp(d.amount)}
-                    {d.is_paid && <small>Lunas</small>}
+                    <span className="o">{b.is_paid && <Icon name="check" />}</span>
+                    <span className="min-w-0">
+                      <b>{b.title}</b>
+                      <small>{b.is_paid ? 'Lunas terverifikasi' : `Jatuh tempo ${b.due_date}`}</small>
+                    </span>
+                    <span className="ca tabular-nums">{rp(b.amount)}</span>
+                  </button>
+                ))
+              ) : (
+                <div className="empty">Belum ada tagihan.</div>
+              )}
+            </section>
+          </div>
+
+          {/* KOLOM KANAN: KALENDER + UTANG & PIUTANG TERDEKAT */}
+          <div className="stack">
+            <section className="card rv">
+              <div className="ch">
+                <h3>November 2026</h3>
+                <span>
+                  <Icon name="cal" />
+                </span>
+              </div>
+              <div className="cal">
+                {['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'].map((day) => (
+                  <i key={day}>{day}</i>
+                ))}
+                {calendarCells}
+              </div>
+            </section>
+
+            <section className="card rv">
+              <div className="ch">
+                <h3>Utang &amp; Piutang Terdekat</h3>
+                <button className="link shrink-0" onClick={() => onNavigate('utang')}>
+                  Lihat semua
+                </button>
+              </div>
+              {sortedDebts.length > 0 ? (
+                sortedDebts.map((d) => (
+                  <div key={d.id} className="dbt">
+                    <div className="l">
+                      <div className={`ico ${d.type === 'utang' ? 'neg' : 'gr'}`}>
+                        {ini(d.person)}
+                      </div>
+                      <div className="rm">
+                        <b>
+                          <span>{d.person}</span>
+                          <em className={`bdg ${d.type === 'utang' ? 'rd' : 'lm'}`} style={{ marginLeft: 0 }}>
+                            {d.type === 'utang' ? 'Utang saya' : 'Piutang'}
+                          </em>
+                        </b>
+                        <small>
+                          {d.note} · {d.due_date}
+                        </small>
+                      </div>
+                    </div>
+                    <div
+                      className={`amt tabular-nums ${d.is_paid ? '' : d.type === 'utang' ? 'out' : ''}`}
+                      style={d.is_paid ? { textDecoration: 'line-through', opacity: 0.6 } : {}}
+                    >
+                      {rp(d.amount)}
+                      {d.is_paid && <small>Lunas</small>}
+                    </div>
                   </div>
-                </div>
-              ))
-            ) : (
-              <div className="empty">Belum ada catatan.</div>
-            )}
-          </section>
+                ))
+              ) : (
+                <div className="empty">Belum ada catatan.</div>
+              )}
+            </section>
+          </div>
         </div>
       </div>
     </div>
