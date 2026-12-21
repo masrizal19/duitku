@@ -3,6 +3,7 @@ import { Profile, UserSettings, DatabaseStatus } from '../../types';
 import { Icon } from '../Icon';
 import { ini } from '../../utils/formatters';
 import { dbService } from '../../services/db';
+import { API_BASE_URL } from '../../lib/api';
 
 interface SettingsViewProps {
   profile: Profile | null;
@@ -26,7 +27,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [dbStatus, setDbStatus] = useState<DatabaseStatus>({
     isConfigured: false,
     isConnected: false,
-    message: 'Memeriksa status koneksi Supabase...',
+    message: 'Memeriksa status API /health.php...',
   });
   const [isCheckingDb, setIsCheckingDb] = useState(false);
 
@@ -39,7 +40,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const status = await dbService.getConnectionStatus();
       setDbStatus(status);
       if (status.isConnected) {
-        onToast('Supabase PostgreSQL terhubung!');
+        onToast('API & MySQL cPanel terhubung!');
       } else {
         onToast(status.message);
       }
@@ -128,7 +129,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="ph rv">
         <div>
           <h1>Pengaturan</h1>
-          <p>Sesuaikan DUITKU dan pantau koneksi database Supabase</p>
+          <p>Sesuaikan DUITKU dan pantau koneksi API &amp; database MySQL cPanel</p>
         </div>
       </div>
 
@@ -223,16 +224,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </form>
         </div>
 
-        {/* CARD PREFERENSI & KONEKSI SUPABASE */}
+        {/* CARD PREFERENSI & KONEKSI API MYSQL CPANEL */}
         <div className="card rv">
           <div className="ch">
-            <h3>Status Database Supabase</h3>
+            <h3>Status Database MySQL</h3>
             <em className={`bdg ${dbStatus.isConnected ? 'lm' : 'rd'}`} style={{ margin: 0 }}>
               {dbStatus.isConnected ? '● Terhubung' : '● Belum Aktif'}
             </em>
           </div>
 
-          {/* STATUS KONEKSI SUPABASE DETAIL */}
+          {/* STATUS KONEKSI API /health.php DETAIL */}
           <div
             style={{
               padding: '16px',
@@ -245,7 +246,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
-                <b>Koneksi PostgreSQL:</b>
+                <b>Koneksi API (GET /health.php):</b>
                 <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--mut)' }}>
                   {dbStatus.message}
                 </p>
@@ -264,7 +265,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {dbStatus.lastChecked && (
               <small style={{ color: 'var(--mut)', fontSize: '11px' }}>
-                Pemeriksaan terakhir: {dbStatus.lastChecked}
+                Pemeriksaan terakhir: {dbStatus.lastChecked} ({API_BASE_URL}/health.php)
               </small>
             )}
 
@@ -279,9 +280,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   lineHeight: '1.4',
                 }}
               >
-                💡 <strong>Panduan Setup:</strong> Isi <code>VITE_SUPABASE_URL</code> dan{' '}
-                <code>VITE_SUPABASE_ANON_KEY</code> pada file <code>.env</code>, lalu jalankan query dari{' '}
-                <code>supabase/schema.sql</code> di Supabase SQL Editor.
+                💡 <strong>Panduan Setup:</strong> Pastikan endpoint{' '}
+                <code>{API_BASE_URL}/health.php</code> aktif dan terhubung ke database MySQL cPanel{' '}
+                <code>mkversem_database-duitku</code>.
               </div>
             )}
           </div>
@@ -328,7 +329,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Keluar dari akun
           </button>
 
-          <div className="ver">DUITKU Web v2.4.0 — Supabase Edition</div>
+          <div className="ver">DUITKU Web v2.5.0 — Firebase + MySQL API</div>
         </div>
       </div>
     </div>

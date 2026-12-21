@@ -1,4 +1,4 @@
-// DUITKU - Type Definitions for Supabase Database
+// DUITKU - Type Definitions for MySQL cPanel Database & API
 
 export type WalletType = 'Bank' | 'E-Wallet' | 'Tunai';
 export type TransactionType = 'in' | 'out';

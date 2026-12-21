@@ -1,5 +1,5 @@
 // DUITKU - Firebase Authentication Service
-// Seluruh autentikasi menggunakan Firebase Auth, terintegrasi ke Supabase Third-Party Auth
+// Seluruh autentikasi menggunakan Firebase Auth, mengirim Firebase ID Token ke API backend MySQL cPanel
 
 import {
   User,
@@ -83,63 +83,11 @@ function mapFirebaseUser(user: User): AuthUserInfo {
   };
 }
 
-function getClaimsSyncEndpoint(): string | null {
-  const explicitUrl = (import.meta.env.VITE_FIREBASE_CLAIMS_API_URL || '').trim().replace(/\/+$/, '');
-  if (explicitUrl) {
-    return `${explicitUrl}/api/auth/sync-claims`;
-  }
-  if (typeof window !== 'undefined') {
-    const host = window.location.hostname;
-    // Ketika berjalan bersama Express server (localhost atau Cloud Run / Node host)
-    if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app')) {
-      return '/api/auth/sync-claims';
-    }
-  }
-  return null;
-}
-
-/**
- * Memastikan Firebase ID Token memiliki custom claim { role: 'authenticated' }
- * yang diperlukan oleh Supabase Third-Party Authentication & RLS.
- */
-export async function ensureAuthenticatedRoleClaim(user: User): Promise<void> {
-  const tokenResult = await user.getIdTokenResult();
-  if (tokenResult.claims?.role === 'authenticated') {
-    return;
-  }
-
-  const endpoint = getClaimsSyncEndpoint();
-  if (!endpoint) {
-    return;
-  }
-
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${tokenResult.token}`,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (res.ok) {
-      const payload = await res.json().catch(() => null);
-      if (payload?.ok) {
-        // Force refresh token agar custom claim { role: 'authenticated' } langsung aktif di JWT
-        await user.getIdToken(true);
-      }
-    }
-  } catch {
-    // Jika backend claims endpoint tidak terjangkau pada static host, lanjutkan dengan token saat ini
-  }
-}
-
 export const authService = {
   // Sign in dengan Google via Firebase signInWithPopup
   async signInWithGoogle(): Promise<SignInResult> {
     const firebaseAuth = getFirebaseAuth();
     const credential = await signInWithPopup(firebaseAuth, googleProvider);
-    await ensureAuthenticatedRoleClaim(credential.user);
 
     return {
       user: mapFirebaseUser(credential.user),
@@ -166,8 +114,6 @@ export const authService = {
       err.code = 'auth/email-not-verified';
       throw err;
     }
-
-    await ensureAuthenticatedRoleClaim(credential.user);
 
     return {
       user: mapFirebaseUser(credential.user),
@@ -344,9 +290,6 @@ export const authService = {
         emitIfChanged(null);
         return;
       }
-
-      await ensureAuthenticatedRoleClaim(firebaseUser);
-      if (!isActive) return;
 
       emitIfChanged(mapFirebaseUser(firebaseUser));
     });

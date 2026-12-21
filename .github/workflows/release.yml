@@ -49,8 +49,7 @@ jobs:
 
       - name: Build production web bundle
         env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL || 'https://api-duitku.mkverse.my.id/api' }}
         run: bun run build
 
       - name: Package web distribution zip
@@ -87,11 +86,11 @@ jobs:
           body: |
             ### 🚀 DUITKU Release
 
-            Aplikasi manajemen keuangan pribadi full-stack dengan Supabase PostgreSQL & Supabase Auth.
+            Aplikasi manajemen keuangan pribadi full-stack dengan Firebase Authentication & cPanel MySQL REST API.
 
             #### 📦 Paket Rilis:
             - **Web Distribution Bundle**: `duitku-web-${{ github.ref_name || github.event.inputs.tag_name }}.zip`
-            - **Database**: Supabase PostgreSQL dengan Row Level Security (RLS)
+            - **Database**: MySQL cPanel (`mkversem_database-duitku`) via `https://api-duitku.mkverse.my.id/api`
             - **Runtime**: Vite + React 19 + TypeScript + Bun
 
             *Catatan: File APK/AAB akan otomatis dilampirkan jika proyek Android Capacitor telah diinisialisasi.*

@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { authService } from '../services/auth';
 import { isFirebaseConfigured, firebaseConfigError } from '../lib/firebase';
-import { isSupabaseConfigured, supabaseConfigError } from '../lib/supabase';
+import { isApiConfigured, apiConfigError, testApiConnection } from '../lib/api';
 import { Icon } from './Icon';
 
 interface AuthScreenProps {
@@ -18,13 +18,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
+  const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
 
-  const isAppConfigured = isFirebaseConfigured && isSupabaseConfigured;
+  const isAppConfigured = isFirebaseConfigured && isApiConfigured;
   const configErrorMessage = !isFirebaseConfigured
     ? firebaseConfigError
-    : !isSupabaseConfigured
-    ? supabaseConfigError
+    : !isApiConfigured
+    ? apiConfigError
     : null;
+
+  useEffect(() => {
+    let active = true;
+    if (!isApiConfigured) {
+      setApiHealthy(false);
+      return;
+    }
+
+    testApiConnection().then((res) => {
+      if (!active) return;
+      setApiHealthy(res.ok);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const mapAuthError = (err: any): { message: string; unverified?: boolean } => {
     const code = err?.code || '';
@@ -113,7 +131,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
     setNotice('');
 
     if (!isAppConfigured) {
-      setError(configErrorMessage || 'Konfigurasi Firebase atau Supabase belum lengkap.');
+      setError(configErrorMessage || 'Konfigurasi Firebase atau API backend belum lengkap.');
       return;
     }
 
@@ -147,7 +165,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
     if (!isAppConfigured) {
       setError(
         configErrorMessage ||
-          'Konfigurasi Firebase Auth atau Supabase belum tersedia.'
+          'Konfigurasi Firebase Auth atau API backend belum tersedia.'
       );
       return;
     }
@@ -222,7 +240,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
     if (!isAppConfigured) {
       setError(
         configErrorMessage ||
-          'Konfigurasi Firebase Auth atau Supabase belum tersedia. Login Google tidak dapat dilakukan.'
+          'Konfigurasi Firebase Auth atau API backend belum tersedia. Login Google tidak dapat dilakukan.'
       );
       return;
     }
@@ -246,6 +264,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
       ? 'Lupa Kata Sandi'
       : 'Masuk ke DUITKU';
 
+  const badgeText = !isAppConfigured
+    ? '● Config Error'
+    : apiHealthy === true
+    ? '● Firebase + API Aktif'
+    : apiHealthy === false
+    ? '● API Offline'
+    : '● Memeriksa API...';
+
+  const badgeClass = !isAppConfigured || apiHealthy === false ? 'rd' : 'lm';
+
   return (
     <div id="auth">
       <div className="ax">
@@ -264,9 +292,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
         <div className="ar" id="af">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
             <h2>{heading}</h2>
-            <em className={`bdg ${isAppConfigured ? 'lm' : 'rd'}`}>
-              {isAppConfigured ? '● Firebase + Supabase' : '● Config Error'}
-            </em>
+            <em className={`bdg ${badgeClass}`}>{badgeText}</em>
           </div>
 
           {!isAppConfigured && configErrorMessage && (
