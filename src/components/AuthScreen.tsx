@@ -267,7 +267,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
   const badgeText = !isAppConfigured
     ? '● Config Error'
     : apiHealthy === true
-    ? '● Firebase + API Aktif'
+    ? '● cPanel MySQL API'
     : apiHealthy === false
     ? '● API Offline'
     : '● Memeriksa API...';

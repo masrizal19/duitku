@@ -224,12 +224,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </form>
         </div>
 
-        {/* CARD PREFERENSI & KONEKSI API MYSQL CPANEL */}
+        {/* CARD PREFERENSI & KONEKSI cPanel MySQL API */}
         <div className="card rv">
           <div className="ch">
-            <h3>Status Database MySQL</h3>
+            <h3>Status cPanel MySQL API</h3>
             <em className={`bdg ${dbStatus.isConnected ? 'lm' : 'rd'}`} style={{ margin: 0 }}>
-              {dbStatus.isConnected ? '● Terhubung' : '● Belum Aktif'}
+              {dbStatus.isConnected ? '● MySQL Terhubung' : '● API Offline'}
             </em>
           </div>
 
@@ -246,7 +246,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
-                <b>Koneksi API (GET /health.php):</b>
+                <b>cPanel MySQL API (GET /health.php):</b>
                 <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--mut)' }}>
                   {dbStatus.message}
                 </p>

@@ -1,12 +1,13 @@
 // DUITKU - cPanel MySQL REST API Database Service
-// Seluruh operasi database dikirim ke PHP REST API (https://api-duitku.mkverse.my.id/api)
-// dengan otorisasi Firebase ID Token & identitas Firebase UID
+// Seluruh operasi database dikirim ke PHP 8+ PDO REST API (https://api-duitku.mkverse.my.id/api)
+// dengan otorisasi Bearer (Firebase ID Token atau duitku_api_token dari sessionStorage)
 
 import {
   apiRequest,
   getVerifiedFirebaseSession,
   isApiConfigured,
   apiConfigError,
+  setStoredApiToken,
   testApiConnection,
 } from '../lib/api';
 import {
@@ -45,7 +46,7 @@ function writeLocalPreferences(uid: string, settings: UserSettings): void {
 }
 
 interface DbProfileRow {
-  id: string;
+  id?: string;
   full_name?: string | null;
   name?: string | null;
   email?: string | null;
@@ -53,6 +54,27 @@ interface DbProfileRow {
   avatar?: string | null;
   created_at?: string;
   updated_at?: string;
+}
+
+interface FirebaseSyncResponse {
+  ok?: boolean;
+  token?: string;
+  api_token?: string;
+  access_token?: string;
+  data?: DbProfileRow & {
+    token?: string;
+    api_token?: string;
+    access_token?: string;
+    profile?: DbProfileRow;
+    user?: DbProfileRow;
+  };
+  profile?: DbProfileRow;
+  user?: DbProfileRow;
+}
+
+export interface InitProfileOptions {
+  allowUnverified?: boolean;
+  skipSeed?: boolean;
 }
 
 function mapDbProfile(
@@ -84,7 +106,7 @@ function mapDbProfile(
 }
 
 export const dbService = {
-  // Cek status koneksi API & MySQL cPanel via GET /health.php
+  // Cek status koneksi cPanel MySQL API via GET /health.php
   async getConnectionStatus(): Promise<DatabaseStatus> {
     if (!isApiConfigured) {
       return {
@@ -104,14 +126,16 @@ export const dbService = {
     };
   },
 
-  // 1. PROFILES
+  // 1. PROFILES (sinkronisasi akun Firebase -> POST /auth.php?action=firebase-sync)
   async initUserProfile(
     uid: string,
     email: string,
     name: string,
-    avatar: string | null
+    avatar: string | null,
+    options?: InitProfileOptions
   ): Promise<Profile> {
-    const user = await getVerifiedFirebaseSession(uid);
+    const allowUnverified = Boolean(options?.allowUnverified);
+    const user = await getVerifiedFirebaseSession(uid, allowUnverified);
 
     const cleanEmail = (user.email || email || '').trim().toLowerCase();
     const fallbackName = (
@@ -122,19 +146,47 @@ export const dbService = {
     ).trim();
     const resolvedAvatar = avatar ?? user.photoURL ?? null;
 
-    const upserted = await apiRequest<DbProfileRow>('/profiles.php', {
+    const response = await apiRequest<FirebaseSyncResponse>('/auth.php?action=firebase-sync', {
       method: 'POST',
       expectedUid: user.uid,
+      allowUnverified,
+      preferFirebaseToken: true,
+      returnRaw: true,
       body: {
+        uid: user.uid,
         email: cleanEmail,
         full_name: fallbackName,
+        name: fallbackName,
         avatar_url: resolvedAvatar,
+        email_verified: user.emailVerified,
       },
     });
 
-    await this.seedDefaultDataIfEmpty(user.uid);
+    const issuedToken =
+      response?.token ||
+      response?.api_token ||
+      response?.access_token ||
+      response?.data?.token ||
+      response?.data?.api_token ||
+      response?.data?.access_token;
 
-    return mapDbProfile(upserted || { id: user.uid }, user);
+    if (issuedToken && !allowUnverified) {
+      setStoredApiToken(issuedToken);
+    }
+
+    const profileRow: DbProfileRow =
+      response?.profile ||
+      response?.user ||
+      response?.data?.profile ||
+      response?.data?.user ||
+      response?.data ||
+      { id: user.uid };
+
+    if (!options?.skipSeed && !allowUnverified) {
+      await this.seedDefaultDataIfEmpty(user.uid);
+    }
+
+    return mapDbProfile(profileRow, user);
   },
 
   async seedDefaultDataIfEmpty(uid: string): Promise<void> {

@@ -1,5 +1,5 @@
 // DUITKU - Firebase Authentication Service
-// Seluruh autentikasi menggunakan Firebase Auth, mengirim Firebase ID Token ke API backend MySQL cPanel
+// Seluruh autentikasi menggunakan Firebase Auth, disinkronkan ke cPanel MySQL API via firebase-sync
 
 import {
   User,
@@ -16,6 +16,8 @@ import {
   onAuthStateChanged,
 } from 'firebase/auth';
 import { auth, getFirebaseAuth, googleProvider } from '../lib/firebase';
+import { clearStoredApiToken } from '../lib/api';
+import { dbService } from './db';
 
 export interface AuthUserInfo {
   uid: string;
@@ -84,17 +86,26 @@ function mapFirebaseUser(user: User): AuthUserInfo {
 }
 
 export const authService = {
-  // Sign in dengan Google via Firebase signInWithPopup
+  // Sign in dengan Google via Firebase signInWithPopup + sinkronisasi profil ke cPanel MySQL API
   async signInWithGoogle(): Promise<SignInResult> {
     const firebaseAuth = getFirebaseAuth();
     const credential = await signInWithPopup(firebaseAuth, googleProvider);
+    const mapped = mapFirebaseUser(credential.user);
+
+    await dbService.initUserProfile(
+      mapped.uid,
+      mapped.email,
+      mapped.displayName,
+      mapped.photoURL,
+      { skipSeed: true }
+    );
 
     return {
-      user: mapFirebaseUser(credential.user),
+      user: mapped,
     };
   },
 
-  // Sign in dengan Email & Password via Firebase Auth (blokir jika email belum diverifikasi)
+  // Sign in dengan Email & Password via Firebase Auth (blokir jika email belum diverifikasi) + sinkronisasi profil
   async signInWithEmail(email: string, password: string): Promise<SignInResult> {
     const firebaseAuth = getFirebaseAuth();
     const cleanEmail = email.trim().toLowerCase();
@@ -107,6 +118,7 @@ export const authService = {
     await credential.user.reload();
 
     if (!isUserVerifiedForAccess(credential.user)) {
+      clearStoredApiToken();
       await firebaseSignOut(firebaseAuth);
       const err: any = new Error(
         'Email Anda belum diverifikasi. Silakan buka kotak masuk email Anda (termasuk folder Spam) dan klik tautan verifikasi sebelum masuk.'
@@ -115,12 +127,21 @@ export const authService = {
       throw err;
     }
 
+    const mapped = mapFirebaseUser(credential.user);
+    await dbService.initUserProfile(
+      mapped.uid,
+      mapped.email,
+      mapped.displayName,
+      mapped.photoURL,
+      { skipSeed: true }
+    );
+
     return {
-      user: mapFirebaseUser(credential.user),
+      user: mapped,
     };
   },
 
-  // Sign up dengan Email, Password, Nama Lengkap & sendEmailVerification
+  // Sign up dengan Email, Password, Nama Lengkap, sendEmailVerification + sinkronisasi awal ke backend
   async signUpWithEmail(name: string, email: string, password: string): Promise<SignUpResult> {
     const firebaseAuth = getFirebaseAuth();
     const cleanEmail = email.trim().toLowerCase();
@@ -147,8 +168,26 @@ export const authService = {
 
     const mappedUser = mapFirebaseUser(credential.user);
 
+    // Sinkronisasi awal ke /auth.php?action=firebase-sync; jika backend mewajibkan verifikasi email,
+    // sinkronisasi akan otomatis diulang saat login pertama setelah verifikasi.
+    try {
+      await dbService.initUserProfile(
+        mappedUser.uid,
+        mappedUser.email,
+        cleanName,
+        mappedUser.photoURL,
+        {
+          allowUnverified: !credential.user.emailVerified,
+          skipSeed: !credential.user.emailVerified,
+        }
+      );
+    } catch {
+      // Tetap lanjutkan proses registrasi & pengiriman email verifikasi
+    }
+
     // Keluarkan sesi sementara agar akun yang belum diverifikasi tidak dapat masuk ke dashboard
     if (!credential.user.emailVerified) {
+      clearStoredApiToken();
       await firebaseSignOut(firebaseAuth);
     }
 
@@ -180,6 +219,7 @@ export const authService = {
     await sendEmailVerification(credential.user, {
       url: getAppBaseUrl(),
     });
+    clearStoredApiToken();
     await firebaseSignOut(firebaseAuth);
   },
 
@@ -244,8 +284,9 @@ export const authService = {
     });
   },
 
-  // Logout pengguna dari Firebase Auth
+  // Logout pengguna dari Firebase Auth & hapus duitku_api_token dari sessionStorage
   async signOut(): Promise<void> {
+    clearStoredApiToken();
     const firebaseAuth = getFirebaseAuth();
     await firebaseSignOut(firebaseAuth);
   },
@@ -282,11 +323,13 @@ export const authService = {
       }
 
       if (!firebaseUser) {
+        clearStoredApiToken();
         emitIfChanged(null);
         return;
       }
 
       if (!isUserVerifiedForAccess(firebaseUser)) {
+        clearStoredApiToken();
         emitIfChanged(null);
         return;
       }
