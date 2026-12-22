@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Account, Category, ViewPage } from '../../types';
 import { Icon } from '../Icon';
 import { rp, num, catIc, wIcon } from '../../utils/formatters';
@@ -16,39 +16,79 @@ interface AddTransactionViewProps {
     title: string;
     date: string;
     receipt_url?: string;
-  }) => void;
+  }) => Promise<void> | void;
   onNavigate: (page: ViewPage) => void;
 }
 
 export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
-  accounts,
-  categories,
+  accounts = [],
+  categories = [],
   initialType = 'out',
   initialAccountId,
   onSave,
 }) => {
+  const safeAccounts = Array.isArray(accounts) ? accounts : [];
+  const safeCategories = Array.isArray(categories) ? categories : [];
+
   const [type, setType] = useState<'in' | 'out'>(initialType);
   const [amountStr, setAmountStr] = useState('');
   const [title, setTitle] = useState('');
   const [date, setDate] = useState('2026-11-12');
   const [receiptName, setReceiptName] = useState('');
+  const [formError, setFormError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Default wallet
-  const defaultWalletId = initialAccountId || (accounts.find((a) => a.name.includes('BCA'))?.id || accounts[0]?.id || '');
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const defaultWalletId =
+    initialAccountId ||
+    safeAccounts.find((a) => String(a?.name ?? '').includes('BCA'))?.id ||
+    safeAccounts[0]?.id ||
+    '';
   const [selectedWalletId, setSelectedWalletId] = useState<string>(defaultWalletId);
 
-  // Kategori yang cocok dengan type saat ini
-  const availableCats = categories.filter((c) => c.type === type);
+  useEffect(() => {
+    if (initialAccountId && safeAccounts.some((a) => a.id === initialAccountId)) {
+      setSelectedWalletId(initialAccountId);
+      return;
+    }
+    if (!selectedWalletId || !safeAccounts.some((a) => a.id === selectedWalletId)) {
+      setSelectedWalletId(
+        safeAccounts.find((a) => String(a?.name ?? '').includes('BCA'))?.id ||
+          safeAccounts[0]?.id ||
+          ''
+      );
+    }
+  }, [initialAccountId, safeAccounts, selectedWalletId]);
+
+  const availableCats = safeCategories.filter((c) => c?.type === type);
   const [selectedCategory, setSelectedCategory] = useState<string>(
     availableCats[0]?.name || (type === 'out' ? 'Makan' : 'Gaji')
   );
 
+  useEffect(() => {
+    setType(initialType);
+  }, [initialType]);
+
+  useEffect(() => {
+    if (availableCats.length > 0 && !availableCats.some((c) => c.name === selectedCategory)) {
+      setSelectedCategory(availableCats[0].name);
+    } else if (!selectedCategory) {
+      setSelectedCategory(type === 'out' ? 'Makan' : 'Gaji');
+    }
+  }, [type, availableCats, selectedCategory]);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Perubahan tipe: reset kategori jika kategori sebelumnya tidak ada di tipe baru
   const handleTypeChange = (newType: 'in' | 'out') => {
     setType(newType);
-    const newCats = categories.filter((c) => c.type === newType);
+    const newCats = safeCategories.filter((c) => c?.type === newType);
     if (!newCats.some((c) => c.name === selectedCategory)) {
       setSelectedCategory(newCats[0]?.name || (newType === 'out' ? 'Makan' : 'Gaji'));
     }
@@ -58,52 +98,74 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
     const val = e.target.value;
     const n = num(val);
     setAmountStr(n ? n.toLocaleString('id-ID') : '');
+    if (formError) setFormError('');
   };
 
   const handleReceiptChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 5 * 1024 * 1024) {
-        alert('Ukuran struk maksimal 5 MB');
+        setFormError('Ukuran struk maksimal 5 MB.');
         return;
       }
       setReceiptName(file.name);
+      if (formError) setFormError('');
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+
     const amountNum = num(amountStr);
     if (!amountNum) {
-      alert('Isi nominal transaksi dulu');
+      setFormError('Isi nominal transaksi terlebih dahulu.');
       return;
     }
 
-    if (!selectedWalletId) {
-      alert('Pilih dompet/akun terlebih dahulu');
+    const walletId = selectedWalletId || safeAccounts[0]?.id || '';
+    if (!walletId) {
+      setFormError('Pilih dompet/akun terlebih dahulu.');
       return;
     }
 
-    onSave({
-      type,
-      category_name: selectedCategory,
-      account_id: selectedWalletId,
-      amount: amountNum,
-      title: title.trim() || selectedCategory,
-      date,
-      receipt_url: receiptName || undefined,
-    });
+    const safeCat = (selectedCategory || '').trim() || (type === 'out' ? 'Makan' : 'Gaji');
+    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(date)
+      ? date
+      : new Date().toISOString().split('T')[0];
+
+    setFormError('');
+    setIsSubmitting(true);
+    try {
+      await onSave({
+        type,
+        category_name: safeCat,
+        account_id: walletId,
+        amount: amountNum,
+        title: title.trim() || safeCat,
+        date: safeDate,
+        receipt_url: receiptName || undefined,
+      });
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setFormError(err?.message || 'Gagal menyimpan transaksi. Silakan coba lagi.');
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
+    }
   };
 
-  const currentWallet = accounts.find((a) => a.id === selectedWalletId) || accounts[0];
+  const currentWallet = safeAccounts.find((a) => a.id === selectedWalletId) || safeAccounts[0];
   const parsedAmount = num(amountStr);
-  const parsedDate = new Date(date + 'T00:00');
-  const isDateValid = !isNaN(parsedDate.getTime());
+  const parsedDate = date ? new Date(`${date}T00:00:00`) : new Date(NaN);
+  const isDateValid = !Number.isNaN(parsedDate.getTime());
   const isScheduled = isDateValid && parsedDate > new Date(2026, 10, 12, 23, 59);
 
-  // Proyeksi saldo setelah transaksi
-  const currentWalletBalance = currentWallet ? currentWallet.initial_balance : 0;
-  const projectedBalance = currentWalletBalance + (isScheduled ? 0 : type === 'in' ? parsedAmount : -parsedAmount);
+  const currentWalletBalance = Number(currentWallet?.initial_balance) || 0;
+  const projectedBalance =
+    currentWalletBalance + (isScheduled ? 0 : type === 'in' ? parsedAmount : -parsedAmount);
 
   return (
     <div>
@@ -133,6 +195,7 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
                 type="button"
                 className={type === 'out' ? 'on' : ''}
                 onClick={() => handleTypeChange('out')}
+                disabled={isSubmitting}
               >
                 <Icon name="down" />
                 Pengeluaran
@@ -141,6 +204,7 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
                 type="button"
                 className={type === 'in' ? 'on' : ''}
                 onClick={() => handleTypeChange('in')}
+                disabled={isSubmitting}
               >
                 <Icon name="up" />
                 Pemasukan
@@ -164,6 +228,7 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
                   value={amountStr}
                   onChange={handleAmountChange}
                   autoComplete="off"
+                  disabled={isSubmitting}
                 />
               </div>
             </div>
@@ -181,6 +246,7 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   maxLength={60}
+                  disabled={isSubmitting}
                 />
               </span>
             </label>
@@ -195,6 +261,7 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
                     type="button"
                     className={`chip ${selectedCategory === c.name ? 'on' : ''}`}
                     onClick={() => setSelectedCategory(c.name)}
+                    disabled={isSubmitting}
                   >
                     <Icon name={catIc(c.name)} />
                     {c.name}
@@ -207,19 +274,20 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
             <div className="fld">
               <span>{type === 'in' ? 'Masuk ke dompet / rekening' : 'Bayar dari dompet / rekening'}</span>
               <div className="wos" id="wos">
-                {accounts.map((w) => (
+                {safeAccounts.map((w) => (
                   <button
                     key={w.id}
                     type="button"
                     className={`wo ${selectedWalletId === w.id ? 'on' : ''}`}
                     onClick={() => setSelectedWalletId(w.id)}
+                    disabled={isSubmitting}
                   >
                     <span className="wi2">
                       <Icon name={wIcon(w.type)} />
                     </span>
                     <span>
                       <b>{w.name}</b>
-                      <small>{rp(w.initial_balance)}</small>
+                      <small>{rp(Number(w.initial_balance) || 0)}</small>
                     </span>
                     <span className="ck">
                       <Icon name="check" />
@@ -239,6 +307,7 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
                 onChange={(e) => setDate(e.target.value)}
                 min="2026-11-01"
                 max="2026-11-30"
+                disabled={isSubmitting}
               />
             </label>
 
@@ -265,15 +334,28 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
                 className="circ"
                 onClick={() => fileInputRef.current?.click()}
                 aria-label="Pilih struk"
+                disabled={isSubmitting}
               >
                 <Icon name="camera" />
               </button>
             </div>
 
+            {formError && <p className="er">{formError}</p>}
+
             {/* SIMPAN BUTTON */}
-            <button type="submit" className="btn lime" style={{ padding: '17px', fontSize: '17px' }}>
+            <button
+              type="submit"
+              className="btn lime"
+              disabled={isSubmitting}
+              style={{
+                padding: '17px',
+                fontSize: '17px',
+                opacity: isSubmitting ? 0.7 : 1,
+                cursor: isSubmitting ? 'wait' : 'pointer',
+              }}
+            >
               <Icon name="check" />
-              Simpan transaksi
+              {isSubmitting ? 'Menyimpan...' : 'Simpan transaksi'}
             </button>
           </form>
         </div>
@@ -297,7 +379,7 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
           <div className="pvm">
             <span>
               <Icon name={catIc(selectedCategory)} />
-              {selectedCategory}
+              {selectedCategory || '-'}
             </span>
             <span>
               <Icon name={wIcon(currentWallet?.type || 'Bank')} />

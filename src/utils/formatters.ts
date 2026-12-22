@@ -4,20 +4,23 @@ import { CI, MONTH_NAMES } from './constants';
 import { Account, Transaction } from '../types';
 
 export const rp = (n: number): string => {
-  return 'Rp ' + Math.round(n).toLocaleString('id-ID');
+  const safe = Number(n);
+  return 'Rp ' + Math.round(Number.isFinite(safe) ? safe : 0).toLocaleString('id-ID');
 };
 
 export const num = (s: string | number): number => {
-  if (typeof s === 'number') return s;
-  return parseInt(String(s).replace(/\D/g, ''), 10) || 0;
+  if (typeof s === 'number') return Number.isFinite(s) ? s : 0;
+  return parseInt(String(s ?? '').replace(/\D/g, ''), 10) || 0;
 };
 
 export const ini = (n: string): string => {
+  const clean = String(n ?? '').trim();
+  if (!clean) return '?';
   return (
-    n
-      .trim()
+    clean
       .split(/\s+/)
-      .map((x) => x[0])
+      .filter(Boolean)
+      .map((x) => x[0] || '')
       .slice(0, 2)
       .join('')
       .toUpperCase() || '?'
@@ -25,7 +28,7 @@ export const ini = (n: string): string => {
 };
 
 export const catIc = (name: string): string => {
-  return CI[name] || 'tag';
+  return CI[String(name ?? '')] || 'tag';
 };
 
 export const wIcon = (type: string): string => {
@@ -33,7 +36,7 @@ export const wIcon = (type: string): string => {
 };
 
 export const esc = (s: string): string => {
-  return String(s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
+  return String(s ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 };
 
 export const dlong = (dayOrIso: number | string): string => {
@@ -44,7 +47,10 @@ export const dlong = (dayOrIso: number | string): string => {
       month: 'short',
     });
   }
-  const d = new Date(dayOrIso);
+  const raw = String(dayOrIso ?? '').trim();
+  if (!raw) return '-';
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T00:00:00`) : new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
   return d.toLocaleDateString('id-ID', {
     weekday: 'long',
     day: 'numeric',
@@ -69,14 +75,14 @@ export function exportTransactionsToCSV(transactions: Transaction[], accounts: A
 
   const headers = ['ID', 'Tanggal', 'Waktu', 'Keterangan', 'Kategori', 'Tipe', 'Nominal (IDR)', 'Dompet/Akun'];
   const rows = transactions.map((t) => [
-    t.id,
-    t.date,
+    t.id || '',
+    t.date || '',
     t.time || '12:00',
-    `"${(t.title || '').replace(/"/g, '""')}"`,
-    `"${t.category_name}"`,
+    `"${String(t.title ?? '').replace(/"/g, '""')}"`,
+    `"${String(t.category_name ?? 'Lainnya').replace(/"/g, '""')}"`,
     t.type === 'in' ? 'Pemasukan' : 'Pengeluaran',
-    t.amount,
-    `"${getWalletName(t.account_id)}"`,
+    Number(t.amount) || 0,
+    `"${String(getWalletName(t.account_id || t.wallet_id)).replace(/"/g, '""')}"`,
   ]);
 
   const csvContent = [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');

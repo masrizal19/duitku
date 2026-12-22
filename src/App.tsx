@@ -17,6 +17,7 @@ import { ReportsView } from './components/views/ReportsView';
 import { CategoriesView } from './components/views/CategoriesView';
 import { SettingsView } from './components/views/SettingsView';
 import { Icon } from './components/Icon';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { PAGES } from './utils/constants';
 import { ini } from './utils/formatters';
 import { authService, AuthUserInfo, isPasswordRecoveryUrl } from './services/auth';
@@ -59,6 +60,15 @@ export default function App() {
   // Quick action from Wallet to Tambah
   const [quickIncomeWalletId, setQuickIncomeWalletId] = useState<string | undefined>(undefined);
   const isSyncingRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const dataSeqRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // 1. Inisialisasi tema
   useEffect(() => {
@@ -109,6 +119,7 @@ export default function App() {
   };
 
   const loadAuthenticatedUserData = async (authUser: AuthUserInfo) => {
+    const seq = ++dataSeqRef.current;
     setLoading(true);
     setAuthLoadError(null);
     try {
@@ -118,9 +129,9 @@ export default function App() {
         authUser.displayName,
         authUser.photoURL
       );
+      if (!isMountedRef.current || seq !== dataSeqRef.current) return;
       setProfile(prof);
 
-      // Muat data relasional dari API backend MySQL cPanel sesuai Firebase UID pengguna aktif
       const [accs, cats, txs, dbts, dpmts, blls] = await Promise.all([
         dbService.getAccounts(authUser.uid),
         dbService.getCategories(authUser.uid),
@@ -130,23 +141,28 @@ export default function App() {
         dbService.getBills(authUser.uid),
       ]);
 
-      setAccounts(accs);
-      setCategories(cats);
-      setTransactions(txs);
-      setDebts(dbts);
-      setDebtPayments(dpmts);
-      setBills(blls);
+      if (!isMountedRef.current || seq !== dataSeqRef.current) return;
+      setAccounts(Array.isArray(accs) ? accs : []);
+      setCategories(Array.isArray(cats) ? cats : []);
+      setTransactions(Array.isArray(txs) ? txs : []);
+      setDebts(Array.isArray(dbts) ? dbts : []);
+      setDebtPayments(Array.isArray(dpmts) ? dpmts : []);
+      setBills(Array.isArray(blls) ? blls : []);
     } catch (err: any) {
+      if (!isMountedRef.current || seq !== dataSeqRef.current) return;
       setAuthLoadError(
         err?.message || 'Gagal memuat data akun. Silakan coba lagi.'
       );
     } finally {
-      setLoading(false);
+      if (isMountedRef.current && seq === dataSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   const syncFinancialData = useCallback(async (uid: string) => {
-    if (isSyncingRef.current) return;
+    if (isSyncingRef.current || !isMountedRef.current) return;
+    const seq = ++dataSeqRef.current;
     isSyncingRef.current = true;
     try {
       const currentMonth = new Date().toISOString().slice(0, 7);
@@ -160,12 +176,13 @@ export default function App() {
         dbService.getBudgets(uid, currentMonth).catch(() => []),
       ]);
 
-      setAccounts(accs);
-      setCategories(cats);
-      setTransactions(txs);
-      setDebts(dbts);
-      setDebtPayments(dpmts);
-      setBills(blls);
+      if (!isMountedRef.current || seq !== dataSeqRef.current) return;
+      setAccounts(Array.isArray(accs) ? accs : []);
+      setCategories(Array.isArray(cats) ? cats : []);
+      setTransactions(Array.isArray(txs) ? txs : []);
+      setDebts(Array.isArray(dbts) ? dbts : []);
+      setDebtPayments(Array.isArray(dpmts) ? dpmts : []);
+      setBills(Array.isArray(blls) ? blls : []);
     } catch {
       // Silent background sync: pertahankan state terakhir jika sedang offline/transient
     } finally {
@@ -241,19 +258,46 @@ export default function App() {
     const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
     try {
-      const newTx = await dbService.createTransaction(user.uid, {
+      const createdTx = await dbService.createTransaction(user.uid, {
         ...data,
         wallet_id: data.account_id,
         account_id: data.account_id,
         time,
       });
-      setTransactions((prev) => [newTx, ...prev]);
 
-      const isFuture = new Date(data.date) > new Date('2026-11-12');
+      const normalizedTx = dbService.normalizeTransaction(createdTx, {
+        user_id: user.uid,
+        type: data.type,
+        category_name: data.category_name,
+        account_id: data.account_id,
+        wallet_id: data.account_id,
+        amount: Number(data.amount) || 0,
+        title: data.title || data.category_name || 'Transaksi',
+        date: data.date || new Date().toISOString().split('T')[0],
+        time,
+        receipt_url: data.receipt_url || undefined,
+      });
+
+      if (!isMountedRef.current) return;
+      // Naikkan sequence agar fetch latar sebelumnya yang terlambat tidak menimpa state optimistic
+      dataSeqRef.current += 1;
+      setTransactions((prev) => [
+        normalizedTx,
+        ...prev.filter((item) => item && item.id !== normalizedTx.id),
+      ]);
+      setQuickIncomeWalletId(undefined);
+
+      const txDate = new Date(`${normalizedTx.date}T00:00:00`);
+      const isFuture = !Number.isNaN(txDate.getTime()) && txDate > new Date(2026, 10, 12, 23, 59);
       showToast(isFuture ? 'Transaksi terjadwal disimpan' : 'Transaksi disimpan');
       navigateTo('transaksi');
+
+      // Sinkronkan balik data terbaru secara senyap di latar belakang
+      void syncFinancialData(user.uid);
     } catch (err: any) {
-      alert('Gagal menyimpan transaksi: ' + (err.message || 'Error'));
+      const msg = err?.message || 'Gagal menyimpan transaksi';
+      showToast(msg);
+      throw err;
     }
   };
 
@@ -666,29 +710,37 @@ export default function App() {
 
         {/* ACTIVE VIEW */}
         <section id="view" className="enter">
-          {currentPage === 'dashboard' && (
-            <DashboardView
-              accounts={accounts}
-              transactions={transactions}
-              bills={bills}
-              debts={debts}
-              hideBalance={hideBalance}
-              onToggleHide={() => setHideBalance(!hideBalance)}
-              onNavigate={navigateTo}
-              onToggleBill={handleToggleBill}
-            />
-          )}
+          <ErrorBoundary
+            key={currentPage}
+            onReset={() => {
+              if (user) {
+                void syncFinancialData(user.uid);
+              }
+            }}
+          >
+            {currentPage === 'dashboard' && (
+              <DashboardView
+                accounts={accounts}
+                transactions={transactions}
+                bills={bills}
+                debts={debts}
+                hideBalance={hideBalance}
+                onToggleHide={() => setHideBalance(!hideBalance)}
+                onNavigate={navigateTo}
+                onToggleBill={handleToggleBill}
+              />
+            )}
 
-          {currentPage === 'transaksi' && (
-            <TransactionsView
-              transactions={transactions}
-              accounts={accounts}
-              onNavigate={navigateTo}
-              onDeleteTransaction={handleDeleteTransaction}
-              onDeleteTransactions={handleBulkDeleteTransactions}
-              onResetAllData={handleResetAllData}
-            />
-          )}
+            {currentPage === 'transaksi' && (
+              <TransactionsView
+                transactions={transactions}
+                accounts={accounts}
+                onNavigate={navigateTo}
+                onDeleteTransaction={handleDeleteTransaction}
+                onDeleteTransactions={handleBulkDeleteTransactions}
+                onResetAllData={handleResetAllData}
+              />
+            )}
 
           {currentPage === 'tambah' && (
             <AddTransactionView
@@ -741,16 +793,17 @@ export default function App() {
             />
           )}
 
-          {currentPage === 'pengaturan' && (
-            <SettingsView
-              profile={profile}
-              onUpdateName={handleUpdateName}
-              onUpdateAvatar={handleUpdateAvatar}
-              onUpdateSettings={handleUpdateSettings}
-              onLogout={handleLogout}
-              onToast={showToast}
-            />
-          )}
+            {currentPage === 'pengaturan' && (
+              <SettingsView
+                profile={profile}
+                onUpdateName={handleUpdateName}
+                onUpdateAvatar={handleUpdateAvatar}
+                onUpdateSettings={handleUpdateSettings}
+                onLogout={handleLogout}
+                onToast={showToast}
+              />
+            )}
+          </ErrorBoundary>
         </section>
       </main>
 

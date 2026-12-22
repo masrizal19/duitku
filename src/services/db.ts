@@ -456,17 +456,95 @@ export const dbService = {
   },
 
   // 4. TRANSACTIONS
+  normalizeTransaction(
+    raw: unknown,
+    fallback: Partial<Transaction> = {}
+  ): Transaction {
+    const obj =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, any>)
+        : {};
+    const inner =
+      obj.transaction && typeof obj.transaction === 'object'
+        ? (obj.transaction as Record<string, any>)
+        : obj.item && typeof obj.item === 'object'
+        ? (obj.item as Record<string, any>)
+        : obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+        ? (obj.data as Record<string, any>)
+        : obj;
+
+    const resolvedId = String(
+      inner.id ??
+        obj.id ??
+        inner.insertId ??
+        obj.insertId ??
+        inner.lastInsertId ??
+        obj.lastInsertId ??
+        fallback.id ??
+        `tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    ).trim();
+
+    const rawWalletId =
+      inner.wallet_id ??
+      inner.account_id ??
+      fallback.wallet_id ??
+      fallback.account_id ??
+      '';
+    const resolvedWalletId = rawWalletId !== null && rawWalletId !== undefined ? String(rawWalletId).trim() : '';
+
+    const rawType = String(inner.type ?? fallback.type ?? 'out').toLowerCase().trim();
+    const resolvedType: 'in' | 'out' = rawType === 'in' ? 'in' : 'out';
+
+    const rawCategory =
+      inner.category_name ?? inner.category ?? fallback.category_name ?? 'Lainnya';
+    const resolvedCategory = String(rawCategory ?? 'Lainnya').trim() || 'Lainnya';
+
+    const parsedAmount = Number(inner.amount ?? fallback.amount ?? 0);
+    const resolvedAmount = Number.isFinite(parsedAmount) && parsedAmount >= 0 ? parsedAmount : 0;
+
+    const rawTitle =
+      inner.title ??
+      inner.description ??
+      fallback.title ??
+      resolvedCategory;
+    const resolvedTitle = String(rawTitle ?? '').trim() || resolvedCategory;
+
+    const todayIso = new Date().toISOString().split('T')[0];
+    const rawDate = String(inner.date ?? fallback.date ?? todayIso).trim();
+    const resolvedDate = /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : todayIso;
+
+    const rawTime = String(inner.time ?? fallback.time ?? '12:00').trim();
+    const resolvedTime = rawTime || '12:00';
+
+    const rawReceipt = inner.receipt_url ?? fallback.receipt_url;
+    const rawDebtId = inner.debt_id ?? fallback.debt_id;
+
+    return {
+      id: resolvedId,
+      user_id: String(inner.user_id ?? fallback.user_id ?? '').trim() || undefined,
+      wallet_id: resolvedWalletId || undefined,
+      account_id: resolvedWalletId,
+      category_name: resolvedCategory,
+      type: resolvedType,
+      amount: resolvedAmount,
+      title: resolvedTitle,
+      date: resolvedDate,
+      time: resolvedTime,
+      receipt_url: rawReceipt ? String(rawReceipt) : undefined,
+      debt_id: rawDebtId ? String(rawDebtId) : undefined,
+      created_at: inner.created_at ?? fallback.created_at,
+    };
+  },
+
   async getTransactions(uid: string): Promise<Transaction[]> {
     const user = await getVerifiedFirebaseSession(uid);
     const payload = await apiRequest<any[] | { ok?: boolean; data?: any[] }>('/transactions.php', {
       method: 'GET',
       expectedUid: user.uid,
     });
-    return unwrapApiArray<any>(payload).map((t) => ({
-      ...t,
-      amount: Number(t.amount || 0),
-      account_id: t.wallet_id || t.account_id,
-    }));
+    return unwrapApiArray<any>(payload)
+      .filter((t) => t && typeof t === 'object')
+      .map((t) => this.normalizeTransaction(t, { user_id: user.uid }));
   },
 
   async createTransaction(
@@ -474,30 +552,48 @@ export const dbService = {
     tx: Omit<Transaction, 'id' | 'user_id'>
   ): Promise<Transaction> {
     const user = await getVerifiedFirebaseSession(uid);
-    const targetWalletId = tx.wallet_id || tx.account_id;
+    const targetWalletId = String(tx.wallet_id || tx.account_id || '').trim();
     if (!targetWalletId) throw new Error('Dompet/akun harus dipilih');
+
+    const safeAmount = Number(tx.amount);
+    const validAmount = Number.isFinite(safeAmount) && safeAmount > 0 ? safeAmount : 0;
+    if (!validAmount) throw new Error('Nominal transaksi harus lebih dari 0');
+
+    const safeCategory = String(tx.category_name || 'Lainnya').trim() || 'Lainnya';
+    const safeTitle = String(tx.title || safeCategory).trim() || safeCategory;
+    const safeDate = String(tx.date || new Date().toISOString().split('T')[0]).slice(0, 10);
+    const safeTime = String(tx.time || '12:00').trim() || '12:00';
+    const safeType: 'in' | 'out' = tx.type === 'in' ? 'in' : 'out';
 
     const created = await apiRequest<any>('/transactions.php', {
       method: 'POST',
       expectedUid: user.uid,
       body: {
         wallet_id: targetWalletId,
-        category_name: tx.category_name,
-        type: tx.type,
-        amount: tx.amount,
-        title: tx.title,
-        date: tx.date,
-        time: tx.time,
+        category_name: safeCategory,
+        type: safeType,
+        amount: validAmount,
+        title: safeTitle,
+        date: safeDate,
+        time: safeTime,
         receipt_url: tx.receipt_url || null,
         debt_id: tx.debt_id || null,
       },
     });
 
-    return {
-      ...created,
-      amount: Number(created.amount || 0),
-      account_id: created.wallet_id || targetWalletId,
-    } as Transaction;
+    return this.normalizeTransaction(created, {
+      user_id: user.uid,
+      wallet_id: targetWalletId,
+      account_id: targetWalletId,
+      category_name: safeCategory,
+      type: safeType,
+      amount: validAmount,
+      title: safeTitle,
+      date: safeDate,
+      time: safeTime,
+      receipt_url: tx.receipt_url || undefined,
+      debt_id: tx.debt_id || undefined,
+    });
   },
 
   async deleteTransaction(uid: string, txId: string): Promise<void> {

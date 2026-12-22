@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Account, Transaction, ViewPage } from '../../types';
 import { Icon } from '../Icon';
 import { rp, ini, dlong, exportTransactionsToCSV } from '../../utils/formatters';
@@ -7,14 +7,32 @@ interface TransactionsViewProps {
   transactions: Transaction[];
   accounts: Account[];
   onNavigate: (page: ViewPage) => void;
-  onDeleteTransaction: (id: string) => void;
+  onDeleteTransaction: (id: string) => Promise<void> | void;
   onDeleteTransactions: (ids: string[]) => Promise<void> | void;
   onResetAllData: () => Promise<void> | void;
 }
 
+const safeAmount = (val: unknown): number => {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : 0;
+};
+
+const safeDateStr = (val: unknown): string => {
+  const raw = String(val ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  return '';
+};
+
+const isFutureDate = (dateStr: string): boolean => {
+  if (!dateStr) return false;
+  const parsed = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return false;
+  return parsed > new Date(2026, 10, 12, 23, 59);
+};
+
 export const TransactionsView: React.FC<TransactionsViewProps> = ({
-  transactions,
-  accounts,
+  transactions = [],
+  accounts = [],
   onNavigate,
   onDeleteTransaction,
   onDeleteTransactions,
@@ -35,50 +53,118 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   const [resetError, setResetError] = useState('');
   const [isResetting, setIsResetting] = useState(false);
 
-  const getWalletName = (id?: string) => (id ? accounts.find((a) => a.id === id)?.name || '-' : '-');
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const safeAccounts = Array.isArray(accounts) ? accounts : [];
+
+  const normalizedTransactions = useMemo(() => {
+    if (!Array.isArray(transactions)) return [];
+    return transactions
+      .filter((t): t is Transaction => Boolean(t && typeof t === 'object'))
+      .map((t, idx) => {
+        const category = String(t.category_name ?? 'Lainnya').trim() || 'Lainnya';
+        const title = String(t.title ?? '').trim() || category;
+        const walletId = String(t.account_id ?? t.wallet_id ?? '').trim();
+        const date = safeDateStr(t.date) || '2026-11-12';
+        const time = String(t.time ?? '').trim() || '12:00';
+        const type: 'in' | 'out' = t.type === 'in' ? 'in' : 'out';
+
+        return {
+          ...t,
+          id: String(t.id ?? `tx-fallback-${idx}`),
+          type,
+          category_name: category,
+          title,
+          account_id: walletId,
+          wallet_id: walletId || undefined,
+          amount: safeAmount(t.amount),
+          date,
+          time,
+        };
+      });
+  }, [transactions]);
+
+  const getWalletName = (id?: string) => {
+    if (!id) return '-';
+    return safeAccounts.find((a) => String(a?.id ?? '') === String(id))?.name || '-';
+  };
 
   // Perhitungan ringkasan (tanpa menghitung transfer antar dompet sebagai pendapatan atau pengeluaran)
-  const totalIn = transactions
-    .filter((t) => t.type === 'in' && t.category_name !== 'Transfer')
-    .reduce((s, t) => s + t.amount, 0);
-  const totalOut = transactions
-    .filter((t) => t.type === 'out' && t.category_name !== 'Transfer')
-    .reduce((s, t) => s + t.amount, 0);
-  const scheduledTxs = transactions.filter((t) => new Date(t.date) > new Date('2026-11-12'));
-  const scheduledSum = scheduledTxs.reduce((s, t) => s + (t.type === 'in' ? t.amount : -t.amount), 0);
+  const totalIn = useMemo(
+    () =>
+      normalizedTransactions
+        .filter((t) => t.type === 'in' && t.category_name !== 'Transfer')
+        .reduce((s, t) => s + safeAmount(t.amount), 0),
+    [normalizedTransactions]
+  );
 
-  // Filter transaksi
+  const totalOut = useMemo(
+    () =>
+      normalizedTransactions
+        .filter((t) => t.type === 'out' && t.category_name !== 'Transfer')
+        .reduce((s, t) => s + safeAmount(t.amount), 0),
+    [normalizedTransactions]
+  );
+
+  const scheduledTxs = useMemo(
+    () => normalizedTransactions.filter((t) => isFutureDate(t.date)),
+    [normalizedTransactions]
+  );
+
+  const scheduledSum = useMemo(
+    () =>
+      scheduledTxs.reduce(
+        (s, t) => s + (t.type === 'in' ? safeAmount(t.amount) : -safeAmount(t.amount)),
+        0
+      ),
+    [scheduledTxs]
+  );
+
+  // Filter & sort transaksi
   const sorted = useMemo(() => {
-    const filtered = transactions.filter((t) => {
+    const normalizedQuery = String(searchQuery ?? '').trim().toLowerCase();
+
+    const filtered = normalizedTransactions.filter((t) => {
       const matchesFilter =
         filterType === 'Semua' ||
         (filterType === 'Masuk' && t.type === 'in') ||
         (filterType === 'Keluar' && t.type === 'out');
 
-      const wName = getWalletName(t.account_id);
-      const searchTarget = `${t.title} ${t.category_name} ${wName}`.toLowerCase();
-      const matchesSearch = !searchQuery || searchTarget.includes(searchQuery.toLowerCase());
+      if (!matchesFilter) return false;
+      if (!normalizedQuery) return true;
 
-      return matchesFilter && matchesSearch;
+      const wName = getWalletName(t.account_id || t.wallet_id);
+      const searchTarget = `${String(t.title ?? '')} ${String(t.category_name ?? '')} ${String(wName ?? '')}`.toLowerCase();
+      return searchTarget.includes(normalizedQuery);
     });
 
     return [...filtered].sort((a, b) => {
-      const dateComp = b.date.localeCompare(a.date);
+      const dateComp = String(b.date ?? '').localeCompare(String(a.date ?? ''));
       if (dateComp !== 0) return dateComp;
-      return (b.time || '').localeCompare(a.time || '');
+      return String(b.time ?? '').localeCompare(String(a.time ?? ''));
     });
-  }, [transactions, accounts, filterType, searchQuery]);
+  }, [normalizedTransactions, safeAccounts, filterType, searchQuery]);
 
   // Group by date
-  const grouped: Record<string, Transaction[]> = {};
-  sorted.forEach((t) => {
-    if (!grouped[t.date]) grouped[t.date] = [];
-    grouped[t.date].push(t);
-  });
+  const grouped = useMemo(() => {
+    const groups: Record<string, Transaction[]> = {};
+    sorted.forEach((t) => {
+      const key = t.date || 'Tanpa Tanggal';
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(t);
+    });
+    return groups;
+  }, [sorted]);
 
-  const countSemua = transactions.length;
-  const countMasuk = transactions.filter((t) => t.type === 'in').length;
-  const countKeluar = transactions.filter((t) => t.type === 'out').length;
+  const countSemua = normalizedTransactions.length;
+  const countMasuk = normalizedTransactions.filter((t) => t.type === 'in').length;
+  const countKeluar = normalizedTransactions.filter((t) => t.type === 'out').length;
 
   const visibleIds = sorted.map((t) => t.id);
   const selectedSet = new Set(selectedIds);
@@ -120,9 +206,13 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
     setIsDeletingBulk(true);
     try {
       await onDeleteTransactions(selectedIds);
-      exitSelectMode();
+      if (isMountedRef.current) {
+        exitSelectMode();
+      }
     } finally {
-      setIsDeletingBulk(false);
+      if (isMountedRef.current) {
+        setIsDeletingBulk(false);
+      }
     }
   };
 
@@ -150,13 +240,19 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
     setIsResetting(true);
     try {
       await onResetAllData();
-      setShowResetModal(false);
-      setResetConfirmText('');
-      exitSelectMode();
+      if (isMountedRef.current) {
+        setShowResetModal(false);
+        setResetConfirmText('');
+        exitSelectMode();
+      }
     } catch (err: any) {
-      setResetError(err?.message || 'Gagal mereset data. Silakan coba lagi.');
+      if (isMountedRef.current) {
+        setResetError(err?.message || 'Gagal mereset data. Silakan coba lagi.');
+      }
     } finally {
-      setIsResetting(false);
+      if (isMountedRef.current) {
+        setIsResetting(false);
+      }
     }
   };
 
@@ -181,7 +277,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
           <button
             type="button"
             className="btn ghost"
-            onClick={() => exportTransactionsToCSV(transactions, accounts)}
+            onClick={() => exportTransactionsToCSV(normalizedTransactions, safeAccounts)}
             title="Download CSV"
           >
             <Icon name="download" />
@@ -336,7 +432,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
           {Object.keys(grouped).length > 0 ? (
             Object.entries(grouped).map(([dateStr, items]) => {
               const isToday = dateStr.endsWith('-12') || dateStr === '2026-11-12';
-              const isFuture = new Date(dateStr) > new Date('2026-11-12');
+              const isFuture = isFutureDate(dateStr);
 
               return (
                 <div key={dateStr}>
@@ -348,6 +444,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
 
                   {items.map((t) => {
                     const isSelected = selectedSet.has(t.id);
+                    const walletLabel = getWalletName(t.account_id || t.wallet_id);
+
                     return (
                       <div
                         key={t.id}
@@ -379,12 +477,12 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                             {isFuture && <em className="bdg" style={{ marginLeft: 0 }}>Terjadwal</em>}
                           </b>
                           <small>
-                            {t.category_name} · {getWalletName(t.account_id)} · {t.date} {t.time || ''}
+                            {t.category_name} · {walletLabel} · {t.date} {t.time || ''}
                           </small>
                         </div>
                         <div className={`amt tabular-nums ${t.type === 'in' ? 'in' : 'out'}`}>
                           {t.type === 'in' ? '+' : '-'}
-                          {rp(t.amount)}
+                          {rp(safeAmount(t.amount))}
                         </div>
                         {!isSelectMode && (
                           <button
