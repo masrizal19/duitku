@@ -1,0 +1,223 @@
+name: DUITKU Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Tipe build APK (debug / release / all)'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - 'debug'
+          - 'release'
+          - 'all'
+      release_tag:
+        description: 'Tag GitHub Release opsional (mis. v1.0.0)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build & Publish DUITKU APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun runtime
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Java JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Cache Bun & Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-duitku-apk-${{ hashFiles('**/bun.lock', 'android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-duitku-apk-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build production web bundle
+        env:
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL || 'https://api-duitku.mkverse.my.id/api' }}
+        run: bun run build
+
+      - name: Ensure Capacitor Android platform exists
+        run: |
+          if [ ! -d "android" ]; then
+            bunx cap add android
+          fi
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ] && ! grep -q "POST_NOTIFICATIONS" "$MANIFEST"; then
+            sed -i 's|<application|<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <application|' "$MANIFEST"
+          fi
+          if [ -f "$MANIFEST" ] && ! grep -q "default_notification_channel_id" "$MANIFEST"; then
+            sed -i 's|</application>|    <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="transactions" />\n    </application>|' "$MANIFEST"
+          fi
+
+      - name: Decode google-services.json for Firebase FCM
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          mkdir -p android/app
+          if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_B64" | tr -d '\n\r ' | base64 --decode > android/app/google-services.json
+          elif [ ! -f "android/app/google-services.json" ]; then
+            echo "::error::Secret GOOGLE_SERVICES_JSON_B64 belum diisi di GitHub Repository Secrets."
+            exit 1
+          fi
+
+      - name: Sync web bundle & Capacitor plugins to Android
+        run: bunx cap sync android
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x android/gradlew
+
+      - name: Resolve APK build configuration
+        id: meta
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          INPUT_BUILD_TYPE: ${{ github.event.inputs.build_type || '' }}
+          INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag || '' }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            HAS_KEYSTORE="true"
+          else
+            HAS_KEYSTORE="false"
+          fi
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            case "$INPUT_BUILD_TYPE" in
+              debug)
+                BUILD_DEBUG="true"
+                BUILD_RELEASE="false"
+                ;;
+              release)
+                BUILD_DEBUG="false"
+                BUILD_RELEASE="true"
+                ;;
+              all)
+                BUILD_DEBUG="true"
+                BUILD_RELEASE="true"
+                ;;
+              *)
+                BUILD_DEBUG="true"
+                BUILD_RELEASE="$HAS_KEYSTORE"
+                ;;
+            esac
+          else
+            BUILD_DEBUG="true"
+            BUILD_RELEASE="$HAS_KEYSTORE"
+          fi
+
+          if [ "$BUILD_RELEASE" = "true" ] && [ "$HAS_KEYSTORE" != "true" ]; then
+            echo "::error::Build release memerlukan secret ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, dan ANDROID_KEY_PASSWORD."
+            exit 1
+          fi
+
+          if [ -n "$INPUT_RELEASE_TAG" ]; then
+            TAG_NAME="$INPUT_RELEASE_TAG"
+          else
+            TAG_NAME="apk-v1.0.${{ github.run_number }}"
+          fi
+
+          echo "has_keystore=$HAS_KEYSTORE" >> "$GITHUB_OUTPUT"
+          echo "build_debug=$BUILD_DEBUG" >> "$GITHUB_OUTPUT"
+          echo "build_release=$BUILD_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Build Debug APK
+        if: steps.meta.outputs.build_debug == 'true'
+        run: |
+          cd android
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Build Signed Release APK
+        if: steps.meta.outputs.build_release == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Secret ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, atau ANDROID_KEY_PASSWORD belum lengkap."
+            exit 1
+          fi
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > android/app/release.keystore
+
+          cd android
+          ./gradlew assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$GITHUB_WORKSPACE/android/app/release.keystore" \
+            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+
+      - name: Collect APK artifacts
+        run: |
+          mkdir -p release-assets
+          if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
+            cp android/app/build/outputs/apk/debug/app-debug.apk "release-assets/duitku-debug-${{ steps.meta.outputs.tag_name }}.apk"
+          fi
+          if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk "release-assets/duitku-release-${{ steps.meta.outputs.tag_name }}.apk"
+          fi
+          ls -lh release-assets
+
+      - name: Upload APK to GitHub Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: duitku-apk-${{ steps.meta.outputs.tag_name }}
+          path: release-assets/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: DUITKU Android ${{ steps.meta.outputs.tag_name }}
+          files: release-assets/*.apk
+          draft: false
+          prerelease: false
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            ### DUITKU Android APK (`id.my.mkverse.duitku`)
+            - **API Backend**: `https://api-duitku.mkverse.my.id/api`
+            - **Firebase Auth**: `peaceful-velocity-sv0ns`
+            - **Build Run**: `#${{ github.run_number }}` (`${{ github.sha }}`)
+
+      - name: Cleanup decoded secret files
+        if: always()
+        run: rm -f android/app/release.keystore android/app/google-services.json
