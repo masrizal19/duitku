@@ -18,6 +18,9 @@ import {
   Transaction,
   Category,
   Debt,
+  DebtType,
+  UpdateDebtInput,
+  DuplicateDebtOverrides,
   DebtPayment,
   Bill,
   Budget,
@@ -106,6 +109,28 @@ function normalizeDueDate(raw: unknown): string {
     return clean.slice(0, 10);
   }
   return clean;
+}
+
+function normalizePeriodMonth(raw: unknown, fallbackDueDate?: string): string | null {
+  const clean = String(raw ?? '').trim();
+  if (
+    clean &&
+    clean !== '-' &&
+    clean !== 'null' &&
+    clean !== 'undefined' &&
+    !clean.startsWith('0000-00') &&
+    /^\d{4}-\d{2}/.test(clean)
+  ) {
+    const monthPart = Number(clean.slice(5, 7));
+    if (monthPart >= 1 && monthPart <= 12) {
+      return clean.slice(0, 7);
+    }
+  }
+  const cleanDue = normalizeDueDate(fallbackDueDate);
+  if (/^\d{4}-\d{2}-\d{2}/.test(cleanDue)) {
+    return cleanDue.slice(0, 7);
+  }
+  return null;
 }
 
 function isForbiddenOrMethodBlocked(err: unknown): boolean {
@@ -794,6 +819,11 @@ export const dbService = {
 
     const parsedAmount = Number(inner.amount ?? fallback.amount ?? 0);
     const rawType = String(inner.type ?? fallback.type ?? 'utang').toLowerCase().trim();
+    const resolvedDueDate = normalizeDueDate(inner.due_date ?? fallback.due_date);
+    const resolvedPeriodMonth = normalizePeriodMonth(
+      inner.period_month ?? fallback.period_month,
+      resolvedDueDate
+    );
 
     return {
       id: String(inner.id ?? obj.id ?? fallback.id ?? '').trim(),
@@ -802,7 +832,8 @@ export const dbService = {
       note: String(inner.note ?? fallback.note ?? '').trim() || 'Tanpa keterangan',
       amount: Number.isFinite(parsedAmount) && parsedAmount >= 0 ? parsedAmount : 0,
       type: rawType === 'piutang' ? 'piutang' : 'utang',
-      due_date: normalizeDueDate(inner.due_date ?? fallback.due_date),
+      due_date: resolvedDueDate,
+      period_month: resolvedPeriodMonth,
       is_paid: parseBool(inner.is_paid ?? fallback.is_paid ?? false),
       created_at: inner.created_at ?? fallback.created_at,
     };
@@ -838,12 +869,14 @@ export const dbService = {
   async createDebt(uid: string, debt: Omit<Debt, 'id' | 'user_id' | 'is_paid'>): Promise<Debt> {
     const user = await getVerifiedFirebaseSession(uid);
     const cleanDue = normalizeDueDate(debt.due_date);
+    const cleanPeriod = normalizePeriodMonth(debt.period_month, cleanDue);
     const created = await apiRequest<Debt>('/debts.php', {
       method: 'POST',
       expectedUid: user.uid,
       body: {
         ...debt,
         due_date: cleanDue || null,
+        period_month: cleanPeriod || null,
         is_paid: 0,
       },
     });
@@ -851,8 +884,147 @@ export const dbService = {
       ...debt,
       user_id: user.uid,
       due_date: cleanDue,
+      period_month: cleanPeriod,
       is_paid: false,
     });
+  },
+
+  async updateDebt(uid: string, debtId: string, payload: UpdateDebtInput): Promise<Debt> {
+    const user = await getVerifiedFirebaseSession(uid);
+    const body: Record<string, unknown> = { id: debtId };
+
+    if (payload.person !== undefined) {
+      const cleanPerson = String(payload.person).trim();
+      if (!cleanPerson) throw new Error('Nama pihak harus diisi');
+      body.person = cleanPerson;
+    }
+    if (payload.note !== undefined) {
+      body.note = String(payload.note).trim() || 'Tanpa keterangan';
+    }
+    if (payload.amount !== undefined) {
+      const safeAmt = Number(payload.amount);
+      if (!Number.isFinite(safeAmt) || safeAmt <= 0) {
+        throw new Error('Nominal harus lebih dari 0');
+      }
+      body.amount = safeAmt;
+    }
+    if (payload.type !== undefined) {
+      const cleanType: DebtType = payload.type === 'piutang' ? 'piutang' : 'utang';
+      body.type = cleanType;
+    }
+    if (payload.due_date !== undefined) {
+      const cleanDue = normalizeDueDate(payload.due_date);
+      body.due_date = cleanDue || null;
+    }
+    if (payload.period_month !== undefined) {
+      const cleanPeriod = normalizePeriodMonth(payload.period_month);
+      body.period_month = cleanPeriod || null;
+    }
+    if (payload.is_paid !== undefined) {
+      body.is_paid = payload.is_paid ? 1 : 0;
+    }
+
+    let result: unknown;
+    try {
+      result = await apiRequest('/debts.php', {
+        method: 'PATCH',
+        expectedUid: user.uid,
+        body,
+      });
+    } catch (err) {
+      if (!isForbiddenOrMethodBlocked(err)) throw err;
+      result = await apiRequest(`/debts.php?action=update&id=${encodeURIComponent(debtId)}`, {
+        method: 'POST',
+        expectedUid: user.uid,
+        headers: {
+          'X-HTTP-Method-Override': 'PATCH',
+        },
+        body: {
+          ...body,
+          action: 'update',
+        },
+      });
+    }
+
+    return this.normalizeDebt(result, {
+      id: debtId,
+      user_id: user.uid,
+      person: payload.person,
+      note: payload.note,
+      amount: payload.amount,
+      type: payload.type,
+      due_date: payload.due_date !== undefined ? normalizeDueDate(payload.due_date) : undefined,
+      period_month:
+        payload.period_month !== undefined
+          ? normalizePeriodMonth(payload.period_month)
+          : undefined,
+      is_paid: payload.is_paid,
+    });
+  },
+
+  async duplicateDebt(
+    uid: string,
+    debtId: string,
+    overrides: DuplicateDebtOverrides = {}
+  ): Promise<Debt> {
+    const user = await getVerifiedFirebaseSession(uid);
+    const body: Record<string, unknown> = { id: debtId };
+
+    if (overrides.person !== undefined) body.person = String(overrides.person).trim();
+    if (overrides.note !== undefined) body.note = String(overrides.note).trim();
+    if (overrides.amount !== undefined) {
+      const safeAmt = Number(overrides.amount);
+      if (Number.isFinite(safeAmt) && safeAmt > 0) body.amount = safeAmt;
+    }
+    if (overrides.type !== undefined) {
+      body.type = overrides.type === 'piutang' ? 'piutang' : 'utang';
+    }
+    if (overrides.due_date !== undefined) {
+      body.due_date = normalizeDueDate(overrides.due_date) || null;
+    }
+    if (overrides.period_month !== undefined) {
+      body.period_month = normalizePeriodMonth(overrides.period_month) || null;
+    }
+
+    const result = await apiRequest<Debt>('/debts.php?action=duplicate', {
+      method: 'POST',
+      expectedUid: user.uid,
+      body,
+    });
+
+    return this.normalizeDebt(result, {
+      user_id: user.uid,
+      person: overrides.person,
+      note: overrides.note,
+      amount: overrides.amount,
+      type: overrides.type,
+      due_date: overrides.due_date !== undefined ? normalizeDueDate(overrides.due_date) : undefined,
+      period_month:
+        overrides.period_month !== undefined
+          ? normalizePeriodMonth(overrides.period_month)
+          : undefined,
+      is_paid: false,
+    });
+  },
+
+  async deleteDebt(uid: string, debtId: string): Promise<void> {
+    const user = await getVerifiedFirebaseSession(uid);
+    try {
+      await apiRequest(`/debts.php?id=${encodeURIComponent(debtId)}`, {
+        method: 'DELETE',
+        expectedUid: user.uid,
+      });
+    } catch (err) {
+      if (!isForbiddenOrMethodBlocked(err)) throw err;
+      await apiRequest(`/debts.php?action=delete&id=${encodeURIComponent(debtId)}`, {
+        method: 'POST',
+        expectedUid: user.uid,
+        headers: {
+          'X-HTTP-Method-Override': 'DELETE',
+        },
+        body: { id: debtId, action: 'delete' },
+      });
+    }
   },
 
   async toggleDebtPaid(uid: string, debtId: string, nextPaid?: boolean): Promise<boolean> {
@@ -865,14 +1037,24 @@ export const dbService = {
       body.is_paid = nextPaid ? 1 : 0;
     }
 
-    const result = await apiRequest<{ is_paid?: boolean | number | string; debt?: { is_paid?: boolean | number | string } }>(
-      '/debts.php',
-      {
+    let result: { is_paid?: boolean | number | string; debt?: { is_paid?: boolean | number | string } };
+    try {
+      result = await apiRequest('/debts.php', {
         method: 'PATCH',
         expectedUid: user.uid,
         body,
-      }
-    );
+      });
+    } catch (err) {
+      if (!isForbiddenOrMethodBlocked(err)) throw err;
+      result = await apiRequest(`/debts.php?action=update&id=${encodeURIComponent(debtId)}`, {
+        method: 'POST',
+        expectedUid: user.uid,
+        headers: {
+          'X-HTTP-Method-Override': 'PATCH',
+        },
+        body: { ...body, action: 'update' },
+      });
+    }
 
     const rawPaid = result?.is_paid ?? result?.debt?.is_paid;
     if (rawPaid !== undefined && rawPaid !== null) {

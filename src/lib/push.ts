@@ -34,19 +34,27 @@ const VALID_ROUTES: ViewPage[] = [
 
 export type PushPlatform = 'android' | 'ios' | 'web';
 
+export type DataSyncScope = 'debts' | 'transactions' | 'wallets' | 'bills' | 'categories' | 'all';
 export type DataSyncSource = 'push' | 'resume' | 'online' | 'poll' | 'mutation';
-export type DataSyncListener = (source: DataSyncSource) => void;
+export type DataSyncListener = (source: DataSyncSource, scopes?: DataSyncScope[]) => void;
 
 const dataSyncListeners = new Set<DataSyncListener>();
 
-export function notifyDataSync(source: DataSyncSource = 'mutation'): void {
+export function emitDataSync(
+  scopes: DataSyncScope[] = ['all'],
+  source: DataSyncSource = 'mutation'
+): void {
   dataSyncListeners.forEach((listener) => {
     try {
-      listener(source);
+      listener(source, scopes);
     } catch {
       // Abaikan error pada listener individual
     }
   });
+}
+
+export function notifyDataSync(source: DataSyncSource = 'mutation'): void {
+  emitDataSync(['all'], source);
 }
 
 export function subscribeDataSync(listener: DataSyncListener): () => void {

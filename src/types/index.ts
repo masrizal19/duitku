@@ -88,8 +88,28 @@ export interface Debt {
   amount: number;
   type: DebtType;
   due_date: string;
+  period_month?: string | null;
   is_paid: boolean;
   created_at?: string;
+}
+
+export interface UpdateDebtInput {
+  person?: string;
+  note?: string;
+  amount?: number;
+  type?: DebtType;
+  due_date?: string | null;
+  period_month?: string | null;
+  is_paid?: boolean;
+}
+
+export interface DuplicateDebtOverrides {
+  person?: string;
+  note?: string;
+  amount?: number;
+  type?: DebtType;
+  due_date?: string | null;
+  period_month?: string | null;
 }
 
 export interface DebtPayment {

@@ -24,9 +24,11 @@ import { authService, AuthUserInfo, isPasswordRecoveryUrl } from './services/aut
 import { dbService } from './services/db';
 import {
   initPushAndSync,
+  emitDataSync,
   notifyDataSync,
   subscribeDataSync,
   unregisterDevicePush,
+  DataSyncScope,
 } from './lib/push';
 import {
   Account,
@@ -34,6 +36,9 @@ import {
   Transaction,
   Category,
   Debt,
+  DebtType,
+  UpdateDebtInput,
+  DuplicateDebtOverrides,
   DebtPayment,
   Bill,
   Profile,
@@ -168,31 +173,39 @@ export default function App() {
   };
 
   const syncFinancialData = useCallback(
-    async (uid: string, options?: { force?: boolean }) => {
+    async (uid: string, options?: { force?: boolean; scopes?: DataSyncScope[] }) => {
       if (!isMountedRef.current) return;
       if (!options?.force && isSyncingRef.current) return;
+
+      const scopes = options?.scopes;
+      const isAll = !scopes || scopes.length === 0 || scopes.includes('all');
+      const needWallets = isAll || scopes.includes('wallets');
+      const needTransactions = isAll || scopes.includes('transactions');
+      const needDebts = isAll || scopes.includes('debts');
+      const needBills = isAll || scopes.includes('bills');
+      const needCategories = isAll || scopes.includes('categories');
 
       const seq = ++syncSeqRef.current;
       isSyncingRef.current = true;
       try {
         const currentMonth = new Date().toISOString().slice(0, 7);
         const [accs, cats, txs, dbts, dpmts, blls] = await Promise.all([
-          dbService.getAccounts(uid),
-          dbService.getCategories(uid),
-          dbService.getTransactions(uid),
-          dbService.getDebts(uid),
-          dbService.getDebtPayments(uid),
-          dbService.getBills(uid),
-          dbService.getBudgets(uid, currentMonth).catch(() => []),
+          needWallets ? dbService.getAccounts(uid) : Promise.resolve(null),
+          needCategories ? dbService.getCategories(uid) : Promise.resolve(null),
+          needTransactions ? dbService.getTransactions(uid) : Promise.resolve(null),
+          needDebts ? dbService.getDebts(uid) : Promise.resolve(null),
+          needDebts ? dbService.getDebtPayments(uid) : Promise.resolve(null),
+          needBills ? dbService.getBills(uid) : Promise.resolve(null),
+          isAll ? dbService.getBudgets(uid, currentMonth).catch(() => []) : Promise.resolve(null),
         ]);
 
         if (!isMountedRef.current || seq !== syncSeqRef.current) return;
-        setAccounts(Array.isArray(accs) ? accs : []);
-        setCategories(Array.isArray(cats) ? cats : []);
-        setTransactions(Array.isArray(txs) ? txs : []);
-        setDebts(Array.isArray(dbts) ? dbts : []);
-        setDebtPayments(Array.isArray(dpmts) ? dpmts : []);
-        setBills(Array.isArray(blls) ? blls : []);
+        if (accs !== null) setAccounts(Array.isArray(accs) ? accs : []);
+        if (cats !== null) setCategories(Array.isArray(cats) ? cats : []);
+        if (txs !== null) setTransactions(Array.isArray(txs) ? txs : []);
+        if (dbts !== null) setDebts(Array.isArray(dbts) ? dbts : []);
+        if (dpmts !== null) setDebtPayments(Array.isArray(dpmts) ? dpmts : []);
+        if (blls !== null) setBills(Array.isArray(blls) ? blls : []);
       } catch {
         // Silent background sync: pertahankan state terakhir jika sedang offline/transient
       } finally {
@@ -257,9 +270,9 @@ export default function App() {
   useEffect(() => {
     if (!user || isPasswordRecovery || authLoadError) return;
 
-    const unsubscribeSync = subscribeDataSync((source) => {
+    const unsubscribeSync = subscribeDataSync((source, scopes) => {
       if (source === 'mutation') {
-        void syncFinancialData(user.uid, { force: true });
+        void syncFinancialData(user.uid, { force: true, scopes });
       }
     });
 
@@ -419,7 +432,7 @@ export default function App() {
         prev.map((d) => (d.id === debtId ? { ...d, is_paid: confirmedPaid } : d))
       );
       showToast(confirmedPaid ? 'Catatan ditandai lunas' : 'Status diperbarui');
-      notifyDataSync('mutation');
+      emitDataSync(['debts', 'transactions', 'wallets']);
     } catch (err: any) {
       if (isMountedRef.current) {
         setDebts((prev) =>
@@ -437,8 +450,9 @@ export default function App() {
     person: string;
     note: string;
     amount: number;
-    type: 'utang' | 'piutang';
+    type: DebtType;
     due_date: string;
+    period_month?: string | null;
   }) => {
     if (!user) return;
     try {
@@ -447,10 +461,136 @@ export default function App() {
       syncSeqRef.current += 1;
       setDebts((prev) => [created, ...prev]);
       showToast('Catatan ditambahkan');
-      notifyDataSync('mutation');
+      emitDataSync(['debts', 'transactions', 'wallets']);
     } catch (err: any) {
       const msg = err?.message || 'Gagal mencatat utang';
       showToast(msg);
+      throw err;
+    }
+  };
+
+  // Handler: Edit Utang/Piutang (Optimistic update + rollback)
+  const handleUpdateDebt = async (debtId: string, payload: UpdateDebtInput) => {
+    if (!user) return;
+    const previous = debts.find((d) => d.id === debtId);
+    if (!previous) return;
+
+    const optimisticDue =
+      payload.due_date !== undefined ? payload.due_date || '' : previous.due_date;
+    const optimisticPeriod =
+      payload.period_month !== undefined
+        ? payload.period_month
+        : payload.due_date !== undefined && optimisticDue
+        ? optimisticDue.slice(0, 7)
+        : previous.period_month;
+
+    syncSeqRef.current += 1;
+    setDebts((prev) =>
+      prev.map((d) =>
+        d.id === debtId
+          ? {
+              ...d,
+              person: payload.person ?? d.person,
+              note: payload.note ?? d.note,
+              amount: payload.amount ?? d.amount,
+              type: payload.type ?? d.type,
+              due_date: optimisticDue,
+              period_month: optimisticPeriod,
+              is_paid: payload.is_paid !== undefined ? payload.is_paid : d.is_paid,
+            }
+          : d
+      )
+    );
+
+    try {
+      const updated = await dbService.updateDebt(user.uid, debtId, payload);
+      if (!isMountedRef.current) return;
+      syncSeqRef.current += 1;
+      setDebts((prev) =>
+        prev.map((d) =>
+          d.id === debtId
+            ? {
+                ...d,
+                ...updated,
+                person: updated.person || payload.person || d.person,
+                note: updated.note || payload.note || d.note,
+                amount: updated.amount || payload.amount || d.amount,
+                type: updated.type || payload.type || d.type,
+                due_date:
+                  payload.due_date !== undefined ? updated.due_date : d.due_date,
+                period_month:
+                  payload.period_month !== undefined
+                    ? updated.period_month
+                    : d.period_month,
+              }
+            : d
+        )
+      );
+      showToast('Catatan diperbarui');
+      emitDataSync(['debts', 'transactions', 'wallets']);
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setDebts((prev) => prev.map((d) => (d.id === debtId ? previous : d)));
+        showToast(err?.message || 'Gagal memperbarui catatan');
+      }
+      throw err;
+    }
+  };
+
+  // Handler: Salin (Duplicate) Utang/Piutang ke bulan lain
+  const handleDuplicateDebt = async (
+    debtId: string,
+    overrides: DuplicateDebtOverrides
+  ) => {
+    if (!user) return;
+    const source = debts.find((d) => d.id === debtId);
+    try {
+      const duplicated = await dbService.duplicateDebt(user.uid, debtId, overrides);
+      if (!isMountedRef.current) return;
+      const merged = dbService.normalizeDebt(duplicated, {
+        ...(source || {}),
+        user_id: user.uid,
+        id: duplicated.id || `dup-${Date.now()}`,
+        person: overrides.person ?? source?.person,
+        note: overrides.note ?? source?.note,
+        amount: overrides.amount ?? source?.amount,
+        type: overrides.type ?? source?.type,
+        due_date: overrides.due_date !== undefined ? overrides.due_date || '' : source?.due_date,
+        period_month:
+          overrides.period_month !== undefined
+            ? overrides.period_month
+            : source?.period_month,
+        is_paid: false,
+      });
+
+      syncSeqRef.current += 1;
+      setDebts((prev) => [merged, ...prev.filter((d) => d.id !== merged.id)]);
+      showToast('Catatan berhasil disalin');
+      emitDataSync(['debts', 'transactions', 'wallets']);
+    } catch (err: any) {
+      const msg = err?.message || 'Gagal menyalin catatan';
+      showToast(msg);
+      throw err;
+    }
+  };
+
+  // Handler: Hapus Utang/Piutang (Optimistic update + rollback)
+  const handleDeleteDebt = async (debtId: string) => {
+    if (!user) return;
+    const previousList = debts;
+    syncSeqRef.current += 1;
+    setDebts((prev) => prev.filter((d) => d.id !== debtId));
+
+    try {
+      await dbService.deleteDebt(user.uid, debtId);
+      if (!isMountedRef.current) return;
+      showToast('Catatan dihapus');
+      emitDataSync(['debts', 'transactions', 'wallets']);
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setDebts(previousList);
+        showToast(err?.message || 'Gagal menghapus catatan');
+      }
       throw err;
     }
   };
@@ -481,7 +621,7 @@ export default function App() {
       setAccounts(latestWallets);
 
       showToast(result.isFullyPaid ? 'Cicilan dicatat & utang telah lunas!' : 'Cicilan berhasil dicatat');
-      notifyDataSync('mutation');
+      emitDataSync(['debts', 'transactions', 'wallets']);
     } catch (err: any) {
       const msg = err?.message || 'Gagal memproses cicilan';
       showToast(msg);
@@ -866,6 +1006,9 @@ export default function App() {
               accounts={accounts}
               onToggleDebt={handleToggleDebt}
               onAddDebt={handleAddDebt}
+              onUpdateDebt={handleUpdateDebt}
+              onDuplicateDebt={handleDuplicateDebt}
+              onDeleteDebt={handleDeleteDebt}
               onRecordPayment={handleRecordPayment}
               onRefreshWallets={refreshWalletsOnly}
             />
