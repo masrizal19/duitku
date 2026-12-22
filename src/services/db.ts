@@ -703,4 +703,34 @@ export const dbService = {
       },
     });
   },
+
+  // 8. DEVICES (FCM Push Token Registration)
+  async registerDeviceToken(
+    uid: string,
+    params: {
+      fcm_token: string;
+      platform: 'android' | 'ios' | 'web';
+      device_id: string;
+    }
+  ): Promise<void> {
+    const user = await getVerifiedFirebaseSession(uid);
+    await apiRequest('/devices.php', {
+      method: 'POST',
+      expectedUid: user.uid,
+      body: {
+        user_id: user.uid,
+        fcm_token: params.fcm_token,
+        platform: params.platform,
+        device_id: params.device_id,
+      },
+    });
+  },
+
+  async unregisterDeviceToken(uid: string, deviceId: string): Promise<void> {
+    const user = await getVerifiedFirebaseSession(uid);
+    await apiRequest(`/devices.php?device_id=${encodeURIComponent(deviceId)}`, {
+      method: 'DELETE',
+      expectedUid: user.uid,
+    });
+  },
 };

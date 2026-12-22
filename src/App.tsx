@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { AuthScreen } from './components/AuthScreen';
 import { ResetPasswordView } from './components/ResetPasswordView';
 import { Sidebar } from './components/Sidebar';
@@ -21,6 +21,7 @@ import { PAGES } from './utils/constants';
 import { ini } from './utils/formatters';
 import { authService, AuthUserInfo, isPasswordRecoveryUrl } from './services/auth';
 import { dbService } from './services/db';
+import { initPushAndSync, unregisterDevicePush } from './lib/push';
 import {
   Account,
   Transaction,
@@ -57,6 +58,7 @@ export default function App() {
 
   // Quick action from Wallet to Tambah
   const [quickIncomeWalletId, setQuickIncomeWalletId] = useState<string | undefined>(undefined);
+  const isSyncingRef = useRef(false);
 
   // 1. Inisialisasi tema
   useEffect(() => {
@@ -143,6 +145,34 @@ export default function App() {
     }
   };
 
+  const syncFinancialData = useCallback(async (uid: string) => {
+    if (isSyncingRef.current) return;
+    isSyncingRef.current = true;
+    try {
+      const currentMonth = new Date().toISOString().slice(0, 7);
+      const [accs, cats, txs, dbts, dpmts, blls] = await Promise.all([
+        dbService.getAccounts(uid),
+        dbService.getCategories(uid),
+        dbService.getTransactions(uid),
+        dbService.getDebts(uid),
+        dbService.getDebtPayments(uid),
+        dbService.getBills(uid),
+        dbService.getBudgets(uid, currentMonth).catch(() => []),
+      ]);
+
+      setAccounts(accs);
+      setCategories(cats);
+      setTransactions(txs);
+      setDebts(dbts);
+      setDebtPayments(dpmts);
+      setBills(blls);
+    } catch {
+      // Silent background sync: pertahankan state terakhir jika sedang offline/transient
+    } finally {
+      isSyncingRef.current = false;
+    }
+  }, []);
+
   // 3. Auth Listener & Initial Data Load (Firebase Auth + REST API MySQL)
   useEffect(() => {
     let active = true;
@@ -179,6 +209,22 @@ export default function App() {
       unsubscribe();
     };
   }, []);
+
+  // 4. Push Notifications (FCM + Local) & Realtime Sync lintas web/APK
+  useEffect(() => {
+    if (!user || isPasswordRecovery || authLoadError) return;
+
+    return initPushAndSync({
+      uid: user.uid,
+      onDataChanged: () => {
+        void syncFinancialData(user.uid);
+      },
+      onNavigate: (page) => {
+        navigateTo(page);
+      },
+      pollIntervalMs: 30000,
+    });
+  }, [user, isPasswordRecovery, authLoadError, syncFinancialData]);
 
   // Handler: Tambah Transaksi
   const handleSaveTransaction = async (data: {
@@ -452,6 +498,9 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
+      if (user) {
+        await unregisterDevicePush(user.uid);
+      }
       await authService.signOut();
       showToast('Kamu sudah keluar');
     } catch (err: any) {
