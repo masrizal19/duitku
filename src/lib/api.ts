@@ -251,7 +251,9 @@ export async function apiRequest<T>(
       envelope?.message ||
       envelope?.error ||
       `Permintaan API gagal (${response.status} ${response.statusText})`;
-    throw new Error(errMsg);
+    const apiErr = new Error(errMsg) as Error & { status?: number };
+    apiErr.status = response.status;
+    throw apiErr;
   }
 
   if (returnRaw || Array.isArray(parsed)) {

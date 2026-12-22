@@ -34,9 +34,31 @@ const VALID_ROUTES: ViewPage[] = [
 
 export type PushPlatform = 'android' | 'ios' | 'web';
 
+export type DataSyncSource = 'push' | 'resume' | 'online' | 'poll' | 'mutation';
+export type DataSyncListener = (source: DataSyncSource) => void;
+
+const dataSyncListeners = new Set<DataSyncListener>();
+
+export function notifyDataSync(source: DataSyncSource = 'mutation'): void {
+  dataSyncListeners.forEach((listener) => {
+    try {
+      listener(source);
+    } catch {
+      // Abaikan error pada listener individual
+    }
+  });
+}
+
+export function subscribeDataSync(listener: DataSyncListener): () => void {
+  dataSyncListeners.add(listener);
+  return () => {
+    dataSyncListeners.delete(listener);
+  };
+}
+
 export interface InitPushAndSyncOptions {
   uid: string;
-  onDataChanged: (source: 'push' | 'resume' | 'online' | 'poll') => void;
+  onDataChanged: (source: DataSyncSource) => void;
   onNavigate?: (page: ViewPage) => void;
   pollIntervalMs?: number;
 }
@@ -196,15 +218,21 @@ export function initPushAndSync(options: InitPushAndSyncOptions): () => void {
   const cleanups: Array<() => void> = [];
   let disposed = false;
 
+  const emitChange = (source: DataSyncSource) => {
+    if (disposed) return;
+    onDataChanged(source);
+    notifyDataSync(source);
+  };
+
   // 1. Web & Native: refetch saat tab/app kembali aktif atau koneksi pulih
   const handleVisibilityChange = () => {
     if (!disposed && document.visibilityState === 'visible') {
-      onDataChanged('resume');
+      emitChange('resume');
     }
   };
   const handleOnline = () => {
     if (!disposed) {
-      onDataChanged('online');
+      emitChange('online');
     }
   };
 
@@ -219,7 +247,7 @@ export function initPushAndSync(options: InitPushAndSyncOptions): () => void {
   if (pollIntervalMs > 0) {
     const timer = window.setInterval(() => {
       if (!disposed && document.visibilityState === 'visible' && navigator.onLine !== false) {
-        onDataChanged('poll');
+        emitChange('poll');
       }
     }, pollIntervalMs);
     cleanups.push(() => window.clearInterval(timer));
@@ -245,7 +273,7 @@ export function initPushAndSync(options: InitPushAndSyncOptions): () => void {
         // Listener app resume (native)
         const appStateHandle = await CapApp.addListener('appStateChange', ({ isActive }) => {
           if (!disposed && isActive) {
-            onDataChanged('resume');
+            emitChange('resume');
           }
         });
         cleanups.push(() => {
@@ -282,7 +310,7 @@ export function initPushAndSync(options: InitPushAndSyncOptions): () => void {
           'pushNotificationReceived',
           async (notification: PushNotificationSchema) => {
             if (disposed) return;
-            onDataChanged('push');
+            emitChange('push');
             if (localPerm.display === 'granted') {
               await scheduleForegroundNotification(notification).catch(() => {});
             }
@@ -300,7 +328,7 @@ export function initPushAndSync(options: InitPushAndSyncOptions): () => void {
             const data = (action.notification?.data || {}) as Record<string, unknown>;
             const target = resolveTargetPage(data);
             if (target && onNavigate) onNavigate(target);
-            onDataChanged('push');
+            emitChange('push');
           }
         );
         cleanups.push(() => {
@@ -315,7 +343,7 @@ export function initPushAndSync(options: InitPushAndSyncOptions): () => void {
             const data = (action.notification?.extra || {}) as Record<string, unknown>;
             const target = resolveTargetPage(data);
             if (target && onNavigate) onNavigate(target);
-            onDataChanged('push');
+            emitChange('push');
           }
         );
         cleanups.push(() => {

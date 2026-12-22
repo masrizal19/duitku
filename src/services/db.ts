@@ -80,6 +80,41 @@ export interface InitProfileOptions {
   skipSeed?: boolean;
 }
 
+function parseBool(val: unknown): boolean {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  if (typeof val === 'string') {
+    const clean = val.trim().toLowerCase();
+    return clean === '1' || clean === 'true' || clean === 'yes';
+  }
+  return false;
+}
+
+function normalizeDueDate(raw: unknown): string {
+  const clean = String(raw ?? '').trim();
+  if (
+    !clean ||
+    clean === '-' ||
+    clean === 'null' ||
+    clean === 'undefined' ||
+    clean === '0000-00-00' ||
+    clean.startsWith('0000-00-00')
+  ) {
+    return '';
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(clean)) {
+    return clean.slice(0, 10);
+  }
+  return clean;
+}
+
+function isForbiddenOrMethodBlocked(err: unknown): boolean {
+  const e = err as { status?: number; message?: string } | null;
+  if (e?.status === 403 || e?.status === 405) return true;
+  const msg = String(e?.message ?? '').toLowerCase();
+  return msg.includes('403') || msg.includes('forbidden') || msg.includes('405');
+}
+
 function mapDbProfile(
   row: DbProfileRow,
   fallbackUser: { uid: string; email: string | null; displayName: string | null; photoURL: string | null }
@@ -303,7 +338,23 @@ export const dbService = {
       : 'Bank';
 
     const parsedBalance = Number(inner.initial_balance ?? fallback.initial_balance ?? 0);
-    const resolvedBalance = Number.isFinite(parsedBalance) ? parsedBalance : 0;
+    const resolvedInitialBalance = Number.isFinite(parsedBalance) ? parsedBalance : 0;
+
+    const rawCurrentBalance = inner.current_balance ?? fallback.current_balance;
+    const parsedCurrent =
+      rawCurrentBalance !== undefined && rawCurrentBalance !== null && rawCurrentBalance !== ''
+        ? Number(rawCurrentBalance)
+        : undefined;
+    const resolvedCurrentBalance =
+      parsedCurrent !== undefined && Number.isFinite(parsedCurrent) ? parsedCurrent : undefined;
+
+    const rawBalance = inner.balance ?? fallback.balance;
+    const parsedBal =
+      rawBalance !== undefined && rawBalance !== null && rawBalance !== ''
+        ? Number(rawBalance)
+        : undefined;
+    const resolvedBalance =
+      parsedBal !== undefined && Number.isFinite(parsedBal) ? parsedBal : undefined;
 
     const rawProvider = inner.provider_code ?? fallback.provider_code;
     const rawLast4 = inner.card_last4 ?? fallback.card_last4;
@@ -319,8 +370,10 @@ export const dbService = {
       name: String(inner.name ?? fallback.name ?? 'Dompet').trim() || 'Dompet',
       type: resolvedType,
       note: String(inner.note ?? fallback.note ?? '').trim(),
-      initial_balance: resolvedBalance,
-      is_priority: Boolean(inner.is_priority ?? fallback.is_priority ?? false),
+      initial_balance: resolvedInitialBalance,
+      current_balance: resolvedCurrentBalance ?? resolvedBalance ?? resolvedInitialBalance,
+      balance: resolvedBalance ?? resolvedCurrentBalance ?? resolvedInitialBalance,
+      is_priority: parseBool(inner.is_priority ?? fallback.is_priority ?? false),
       provider_code: rawProvider ? String(rawProvider).trim() : undefined,
       card_last4: cleanLast4,
       card_color: rawColor ? String(rawColor).trim() : undefined,
@@ -686,25 +739,29 @@ export const dbService = {
 
   async deleteTransaction(uid: string, txId: string): Promise<void> {
     const user = await getVerifiedFirebaseSession(uid);
-    await apiRequest(`/transactions.php?id=${encodeURIComponent(txId)}`, {
-      method: 'DELETE',
-      expectedUid: user.uid,
-    });
+    try {
+      await apiRequest(`/transactions.php?id=${encodeURIComponent(txId)}`, {
+        method: 'DELETE',
+        expectedUid: user.uid,
+      });
+    } catch (err) {
+      if (!isForbiddenOrMethodBlocked(err)) throw err;
+      await apiRequest(`/transactions.php?action=delete&id=${encodeURIComponent(txId)}`, {
+        method: 'POST',
+        expectedUid: user.uid,
+        headers: {
+          'X-HTTP-Method-Override': 'DELETE',
+        },
+        body: { id: txId, action: 'delete' },
+      });
+    }
   },
 
   async deleteTransactions(uid: string, txIds: string[]): Promise<void> {
-    const user = await getVerifiedFirebaseSession(uid);
     const uniqueIds = Array.from(new Set(txIds.filter(Boolean)));
     if (uniqueIds.length === 0) return;
 
-    await Promise.all(
-      uniqueIds.map((txId) =>
-        apiRequest(`/transactions.php?id=${encodeURIComponent(txId)}`, {
-          method: 'DELETE',
-          expectedUid: user.uid,
-        })
-      )
-    );
+    await Promise.all(uniqueIds.map((txId) => this.deleteTransaction(uid, txId)));
   },
 
   async resetAllData(uid: string, confirm: string): Promise<void> {
@@ -721,17 +778,45 @@ export const dbService = {
   },
 
   // 5. DEBTS & CICILAN
+  normalizeDebt(raw: unknown, fallback: Partial<Debt> = {}): Debt {
+    const obj =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, any>)
+        : {};
+    const inner =
+      obj.debt && typeof obj.debt === 'object'
+        ? (obj.debt as Record<string, any>)
+        : obj.item && typeof obj.item === 'object'
+        ? (obj.item as Record<string, any>)
+        : obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+        ? (obj.data as Record<string, any>)
+        : obj;
+
+    const parsedAmount = Number(inner.amount ?? fallback.amount ?? 0);
+    const rawType = String(inner.type ?? fallback.type ?? 'utang').toLowerCase().trim();
+
+    return {
+      id: String(inner.id ?? obj.id ?? fallback.id ?? '').trim(),
+      user_id: String(inner.user_id ?? fallback.user_id ?? '').trim() || undefined,
+      person: String(inner.person ?? fallback.person ?? 'Anonim').trim() || 'Anonim',
+      note: String(inner.note ?? fallback.note ?? '').trim() || 'Tanpa keterangan',
+      amount: Number.isFinite(parsedAmount) && parsedAmount >= 0 ? parsedAmount : 0,
+      type: rawType === 'piutang' ? 'piutang' : 'utang',
+      due_date: normalizeDueDate(inner.due_date ?? fallback.due_date),
+      is_paid: parseBool(inner.is_paid ?? fallback.is_paid ?? false),
+      created_at: inner.created_at ?? fallback.created_at,
+    };
+  },
+
   async getDebts(uid: string): Promise<Debt[]> {
     const user = await getVerifiedFirebaseSession(uid);
     const payload = await apiRequest<Debt[] | { ok?: boolean; data?: Debt[] }>('/debts.php', {
       method: 'GET',
       expectedUid: user.uid,
     });
-    return unwrapApiArray<Debt>(payload).map((d) => ({
-      ...d,
-      amount: Number(d.amount || 0),
-      is_paid: Boolean(d.is_paid),
-    }));
+    return unwrapApiArray<Debt>(payload)
+      .filter((d) => d && typeof d === 'object')
+      .map((d) => this.normalizeDebt(d, { user_id: user.uid }));
   },
 
   async getDebtPayments(uid: string, debtId?: string): Promise<DebtPayment[]> {
@@ -752,26 +837,48 @@ export const dbService = {
 
   async createDebt(uid: string, debt: Omit<Debt, 'id' | 'user_id' | 'is_paid'>): Promise<Debt> {
     const user = await getVerifiedFirebaseSession(uid);
+    const cleanDue = normalizeDueDate(debt.due_date);
     const created = await apiRequest<Debt>('/debts.php', {
       method: 'POST',
       expectedUid: user.uid,
-      body: { ...debt, is_paid: false },
+      body: {
+        ...debt,
+        due_date: cleanDue || null,
+        is_paid: 0,
+      },
     });
-    return {
-      ...created,
-      amount: Number(created.amount || 0),
-      is_paid: Boolean(created.is_paid),
-    };
+    return this.normalizeDebt(created, {
+      ...debt,
+      user_id: user.uid,
+      due_date: cleanDue,
+      is_paid: false,
+    });
   },
 
-  async toggleDebtPaid(uid: string, debtId: string): Promise<boolean> {
+  async toggleDebtPaid(uid: string, debtId: string, nextPaid?: boolean): Promise<boolean> {
     const user = await getVerifiedFirebaseSession(uid);
-    const result = await apiRequest<{ is_paid: boolean }>('/debts.php', {
-      method: 'PATCH',
-      expectedUid: user.uid,
-      body: { id: debtId, toggle_paid: true },
-    });
-    return Boolean(result?.is_paid);
+    const body: Record<string, unknown> = {
+      id: debtId,
+      toggle_paid: true,
+    };
+    if (nextPaid !== undefined) {
+      body.is_paid = nextPaid ? 1 : 0;
+    }
+
+    const result = await apiRequest<{ is_paid?: boolean | number | string; debt?: { is_paid?: boolean | number | string } }>(
+      '/debts.php',
+      {
+        method: 'PATCH',
+        expectedUid: user.uid,
+        body,
+      }
+    );
+
+    const rawPaid = result?.is_paid ?? result?.debt?.is_paid;
+    if (rawPaid !== undefined && rawPaid !== null) {
+      return parseBool(rawPaid);
+    }
+    return nextPaid !== undefined ? Boolean(nextPaid) : true;
   },
 
   async recordDebtPayment(
@@ -809,7 +916,7 @@ export const dbService = {
         ...result.payment,
         amount: Number(result.payment.amount || 0),
       },
-      isFullyPaid: Boolean(result.isFullyPaid),
+      isFullyPaid: parseBool(result.isFullyPaid),
     };
   },
 
@@ -822,8 +929,9 @@ export const dbService = {
     });
     return unwrapApiArray<Bill>(payload).map((b) => ({
       ...b,
+      due_date: normalizeDueDate(b.due_date),
       amount: Number(b.amount || 0),
-      is_paid: Boolean(b.is_paid),
+      is_paid: parseBool(b.is_paid),
     }));
   },
 
@@ -836,19 +944,20 @@ export const dbService = {
     });
     return {
       ...created,
+      due_date: normalizeDueDate(created.due_date ?? bill.due_date),
       amount: Number(created.amount || 0),
-      is_paid: Boolean(created.is_paid),
+      is_paid: parseBool(created.is_paid),
     };
   },
 
   async toggleBillPaid(uid: string, billId: string): Promise<boolean> {
     const user = await getVerifiedFirebaseSession(uid);
-    const result = await apiRequest<{ is_paid: boolean }>('/bills.php', {
+    const result = await apiRequest<{ is_paid?: boolean | number | string }>('/bills.php', {
       method: 'PATCH',
       expectedUid: user.uid,
       body: { id: billId, toggle_paid: true },
     });
-    return Boolean(result?.is_paid);
+    return parseBool(result?.is_paid);
   },
 
   async deleteBill(uid: string, billId: string): Promise<void> {

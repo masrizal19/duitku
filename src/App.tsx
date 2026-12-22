@@ -22,7 +22,12 @@ import { PAGES } from './utils/constants';
 import { ini } from './utils/formatters';
 import { authService, AuthUserInfo, isPasswordRecoveryUrl } from './services/auth';
 import { dbService } from './services/db';
-import { initPushAndSync, unregisterDevicePush } from './lib/push';
+import {
+  initPushAndSync,
+  notifyDataSync,
+  subscribeDataSync,
+  unregisterDevicePush,
+} from './lib/push';
 import {
   Account,
   CreateWalletInput,
@@ -62,7 +67,8 @@ export default function App() {
   const [quickIncomeWalletId, setQuickIncomeWalletId] = useState<string | undefined>(undefined);
   const isSyncingRef = useRef(false);
   const isMountedRef = useRef(true);
-  const dataSeqRef = useRef(0);
+  const syncSeqRef = useRef(0);
+  const togglingDebtIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -120,7 +126,7 @@ export default function App() {
   };
 
   const loadAuthenticatedUserData = async (authUser: AuthUserInfo) => {
-    const seq = ++dataSeqRef.current;
+    const seq = ++syncSeqRef.current;
     setLoading(true);
     setAuthLoadError(null);
     try {
@@ -130,7 +136,7 @@ export default function App() {
         authUser.displayName,
         authUser.photoURL
       );
-      if (!isMountedRef.current || seq !== dataSeqRef.current) return;
+      if (!isMountedRef.current || seq !== syncSeqRef.current) return;
       setProfile(prof);
 
       const [accs, cats, txs, dbts, dpmts, blls] = await Promise.all([
@@ -142,7 +148,7 @@ export default function App() {
         dbService.getBills(authUser.uid),
       ]);
 
-      if (!isMountedRef.current || seq !== dataSeqRef.current) return;
+      if (!isMountedRef.current || seq !== syncSeqRef.current) return;
       setAccounts(Array.isArray(accs) ? accs : []);
       setCategories(Array.isArray(cats) ? cats : []);
       setTransactions(Array.isArray(txs) ? txs : []);
@@ -150,46 +156,65 @@ export default function App() {
       setDebtPayments(Array.isArray(dpmts) ? dpmts : []);
       setBills(Array.isArray(blls) ? blls : []);
     } catch (err: any) {
-      if (!isMountedRef.current || seq !== dataSeqRef.current) return;
+      if (!isMountedRef.current || seq !== syncSeqRef.current) return;
       setAuthLoadError(
         err?.message || 'Gagal memuat data akun. Silakan coba lagi.'
       );
     } finally {
-      if (isMountedRef.current && seq === dataSeqRef.current) {
+      if (isMountedRef.current && seq === syncSeqRef.current) {
         setLoading(false);
       }
     }
   };
 
-  const syncFinancialData = useCallback(async (uid: string) => {
-    if (isSyncingRef.current || !isMountedRef.current) return;
-    const seq = ++dataSeqRef.current;
-    isSyncingRef.current = true;
-    try {
-      const currentMonth = new Date().toISOString().slice(0, 7);
-      const [accs, cats, txs, dbts, dpmts, blls] = await Promise.all([
-        dbService.getAccounts(uid),
-        dbService.getCategories(uid),
-        dbService.getTransactions(uid),
-        dbService.getDebts(uid),
-        dbService.getDebtPayments(uid),
-        dbService.getBills(uid),
-        dbService.getBudgets(uid, currentMonth).catch(() => []),
-      ]);
+  const syncFinancialData = useCallback(
+    async (uid: string, options?: { force?: boolean }) => {
+      if (!isMountedRef.current) return;
+      if (!options?.force && isSyncingRef.current) return;
 
-      if (!isMountedRef.current || seq !== dataSeqRef.current) return;
-      setAccounts(Array.isArray(accs) ? accs : []);
-      setCategories(Array.isArray(cats) ? cats : []);
-      setTransactions(Array.isArray(txs) ? txs : []);
-      setDebts(Array.isArray(dbts) ? dbts : []);
-      setDebtPayments(Array.isArray(dpmts) ? dpmts : []);
-      setBills(Array.isArray(blls) ? blls : []);
+      const seq = ++syncSeqRef.current;
+      isSyncingRef.current = true;
+      try {
+        const currentMonth = new Date().toISOString().slice(0, 7);
+        const [accs, cats, txs, dbts, dpmts, blls] = await Promise.all([
+          dbService.getAccounts(uid),
+          dbService.getCategories(uid),
+          dbService.getTransactions(uid),
+          dbService.getDebts(uid),
+          dbService.getDebtPayments(uid),
+          dbService.getBills(uid),
+          dbService.getBudgets(uid, currentMonth).catch(() => []),
+        ]);
+
+        if (!isMountedRef.current || seq !== syncSeqRef.current) return;
+        setAccounts(Array.isArray(accs) ? accs : []);
+        setCategories(Array.isArray(cats) ? cats : []);
+        setTransactions(Array.isArray(txs) ? txs : []);
+        setDebts(Array.isArray(dbts) ? dbts : []);
+        setDebtPayments(Array.isArray(dpmts) ? dpmts : []);
+        setBills(Array.isArray(blls) ? blls : []);
+      } catch {
+        // Silent background sync: pertahankan state terakhir jika sedang offline/transient
+      } finally {
+        if (seq === syncSeqRef.current) {
+          isSyncingRef.current = false;
+        }
+      }
+    },
+    []
+  );
+
+  const refreshWalletsOnly = useCallback(async () => {
+    if (!user || !isMountedRef.current) return;
+    try {
+      const latestWallets = await dbService.getWallets(user.uid);
+      if (isMountedRef.current) {
+        setAccounts(Array.isArray(latestWallets) ? latestWallets : []);
+      }
     } catch {
-      // Silent background sync: pertahankan state terakhir jika sedang offline/transient
-    } finally {
-      isSyncingRef.current = false;
+      // Pertahankan daftar dompet terakhir jika gagal menyegarkan
     }
-  }, []);
+  }, [user]);
 
   // 3. Auth Listener & Initial Data Load (Firebase Auth + REST API MySQL)
   useEffect(() => {
@@ -228,20 +253,31 @@ export default function App() {
     };
   }, []);
 
-  // 4. Push Notifications (FCM + Local) & Realtime Sync lintas web/APK
+  // 4. Push Notifications (FCM + Local) & Coordinated Realtime Sync lintas web/APK
   useEffect(() => {
     if (!user || isPasswordRecovery || authLoadError) return;
 
-    return initPushAndSync({
+    const unsubscribeSync = subscribeDataSync((source) => {
+      if (source === 'mutation') {
+        void syncFinancialData(user.uid, { force: true });
+      }
+    });
+
+    const cleanupPush = initPushAndSync({
       uid: user.uid,
-      onDataChanged: () => {
-        void syncFinancialData(user.uid);
+      onDataChanged: (source) => {
+        void syncFinancialData(user.uid, { force: source !== 'poll' });
       },
       onNavigate: (page) => {
         navigateTo(page);
       },
       pollIntervalMs: 30000,
     });
+
+    return () => {
+      unsubscribeSync();
+      cleanupPush();
+    };
   }, [user, isPasswordRecovery, authLoadError, syncFinancialData]);
 
   // Handler: Tambah Transaksi
@@ -281,7 +317,7 @@ export default function App() {
 
       if (!isMountedRef.current) return;
       // Naikkan sequence agar fetch latar sebelumnya yang terlambat tidak menimpa state optimistic
-      dataSeqRef.current += 1;
+      syncSeqRef.current += 1;
       setTransactions((prev) => [
         normalizedTx,
         ...prev.filter((item) => item && item.id !== normalizedTx.id),
@@ -293,8 +329,7 @@ export default function App() {
       showToast(isFuture ? 'Transaksi terjadwal disimpan' : 'Transaksi disimpan');
       navigateTo('transaksi');
 
-      // Sinkronkan balik data terbaru secara senyap di latar belakang
-      void syncFinancialData(user.uid);
+      notifyDataSync('mutation');
     } catch (err: any) {
       const msg = err?.message || 'Gagal menyimpan transaksi';
       showToast(msg);
@@ -309,6 +344,7 @@ export default function App() {
       await dbService.deleteTransaction(user.uid, txId);
       setTransactions((prev) => prev.filter((t) => t.id !== txId));
       showToast('Transaksi dihapus');
+      notifyDataSync('mutation');
     } catch (err: any) {
       showToast('Gagal menghapus transaksi: ' + (err.message || 'Error'));
     }
@@ -322,6 +358,7 @@ export default function App() {
       const idSet = new Set(txIds);
       setTransactions((prev) => prev.filter((t) => !idSet.has(t.id)));
       showToast(`${txIds.length} transaksi dihapus`);
+      notifyDataSync('mutation');
     } catch (err: any) {
       showToast('Gagal menghapus transaksi terpilih: ' + (err.message || 'Error'));
       throw err;
@@ -335,6 +372,7 @@ export default function App() {
       await dbService.resetAllData(user.uid, 'RESET_DUITKU');
       await loadAuthenticatedUserData(user);
       showToast('Data DUITKU berhasil direset');
+      notifyDataSync('mutation');
     } catch (err: any) {
       showToast('Gagal mereset data: ' + (err.message || 'Error'));
       throw err;
@@ -350,22 +388,47 @@ export default function App() {
         prev.map((b) => (b.id === billId ? { ...b, is_paid: newPaid } : b))
       );
       showToast(newPaid ? 'Tagihan ditandai lunas' : 'Status tagihan diperbarui');
+      notifyDataSync('mutation');
     } catch (err: any) {
       console.error(err);
     }
   };
 
-  // Handler: Toggle Utang Lunas
+  // Handler: Toggle Utang Lunas (Optimistic update + rollback + cegah klik ganda)
   const handleToggleDebt = async (debtId: string) => {
-    if (!user) return;
+    if (!user || togglingDebtIdsRef.current.has(debtId)) return;
+
+    const target = debts.find((d) => d.id === debtId);
+    if (!target) return;
+
+    const previousPaid = Boolean(target.is_paid);
+    const optimisticPaid = !previousPaid;
+
+    togglingDebtIdsRef.current.add(debtId);
+    syncSeqRef.current += 1;
+    setDebts((prev) =>
+      prev.map((d) => (d.id === debtId ? { ...d, is_paid: optimisticPaid } : d))
+    );
+
     try {
-      const newPaid = await dbService.toggleDebtPaid(user.uid, debtId);
+      const confirmedPaid = await dbService.toggleDebtPaid(user.uid, debtId, optimisticPaid);
+      if (!isMountedRef.current) return;
+
+      syncSeqRef.current += 1;
       setDebts((prev) =>
-        prev.map((d) => (d.id === debtId ? { ...d, is_paid: newPaid } : d))
+        prev.map((d) => (d.id === debtId ? { ...d, is_paid: confirmedPaid } : d))
       );
-      showToast(newPaid ? 'Catatan ditandai lunas' : 'Status diperbarui');
+      showToast(confirmedPaid ? 'Catatan ditandai lunas' : 'Status diperbarui');
+      notifyDataSync('mutation');
     } catch (err: any) {
-      console.error(err);
+      if (isMountedRef.current) {
+        setDebts((prev) =>
+          prev.map((d) => (d.id === debtId ? { ...d, is_paid: previousPaid } : d))
+        );
+        showToast(err?.message || 'Gagal memperbarui status utang');
+      }
+    } finally {
+      togglingDebtIdsRef.current.delete(debtId);
     }
   };
 
@@ -380,10 +443,15 @@ export default function App() {
     if (!user) return;
     try {
       const created = await dbService.createDebt(user.uid, debtData);
+      if (!isMountedRef.current) return;
+      syncSeqRef.current += 1;
       setDebts((prev) => [created, ...prev]);
       showToast('Catatan ditambahkan');
+      notifyDataSync('mutation');
     } catch (err: any) {
-      alert('Gagal mencatat utang: ' + (err.message || 'Error'));
+      const msg = err?.message || 'Gagal mencatat utang';
+      showToast(msg);
+      throw err;
     }
   };
 
@@ -397,19 +465,27 @@ export default function App() {
     if (!user) return;
     try {
       const result = await dbService.recordDebtPayment(user.uid, params);
+      if (!isMountedRef.current) return;
+      syncSeqRef.current += 1;
       setDebtPayments((prev) => [result.payment, ...prev]);
 
-      // Refresh transaksi & debts
-      const [latestTxs, latestDebts] = await Promise.all([
+      // Refresh transaksi, debts, dan saldo dompet secara terkoordinasi
+      const [latestTxs, latestDebts, latestWallets] = await Promise.all([
         dbService.getTransactions(user.uid),
         dbService.getDebts(user.uid),
+        dbService.getWallets(user.uid),
       ]);
+      if (!isMountedRef.current) return;
       setTransactions(latestTxs);
       setDebts(latestDebts);
+      setAccounts(latestWallets);
 
       showToast(result.isFullyPaid ? 'Cicilan dicatat & utang telah lunas!' : 'Cicilan berhasil dicatat');
+      notifyDataSync('mutation');
     } catch (err: any) {
-      alert('Gagal memproses cicilan: ' + (err.message || 'Error'));
+      const msg = err?.message || 'Gagal memproses cicilan';
+      showToast(msg);
+      throw err;
     }
   };
 
@@ -422,7 +498,7 @@ export default function App() {
         is_priority: Boolean(walletData.is_priority),
       });
       if (!isMountedRef.current) return;
-      dataSeqRef.current += 1;
+      syncSeqRef.current += 1;
       setAccounts((prev) => {
         const base = created.is_priority
           ? prev.map((w) => ({ ...w, is_priority: false }))
@@ -433,9 +509,10 @@ export default function App() {
 
       const latestWallets = await dbService.getWallets(user.uid);
       if (isMountedRef.current) {
-        dataSeqRef.current += 1;
+        syncSeqRef.current += 1;
         setAccounts(latestWallets);
       }
+      notifyDataSync('mutation');
     } catch (err: any) {
       const msg = err?.message || 'Gagal menambah dompet';
       showToast(msg);
@@ -452,6 +529,7 @@ export default function App() {
         prev.map((w) => ({ ...w, is_priority: w.id === walletId }))
       );
       showToast('Dompet prioritas diubah');
+      notifyDataSync('mutation');
     } catch (err: any) {
       console.error(err);
     }
@@ -464,8 +542,9 @@ export default function App() {
       await dbService.deleteAccount(user.uid, walletId);
       setAccounts((prev) => prev.filter((w) => w.id !== walletId));
       showToast('Dompet dihapus');
+      notifyDataSync('mutation');
     } catch (err: any) {
-      alert('Gagal menghapus dompet: ' + (err.message || 'Error'));
+      showToast('Gagal menghapus dompet: ' + (err.message || 'Error'));
     }
   };
 
@@ -477,8 +556,9 @@ export default function App() {
       const latestTxs = await dbService.getTransactions(user.uid);
       setTransactions(latestTxs);
       showToast('Transfer berhasil');
+      notifyDataSync('mutation');
     } catch (err: any) {
-      alert('Gagal transfer: ' + (err.message || 'Error'));
+      showToast('Gagal transfer: ' + (err.message || 'Error'));
     }
   };
 
@@ -787,6 +867,7 @@ export default function App() {
               onToggleDebt={handleToggleDebt}
               onAddDebt={handleAddDebt}
               onRecordPayment={handleRecordPayment}
+              onRefreshWallets={refreshWalletsOnly}
             />
           )}
 

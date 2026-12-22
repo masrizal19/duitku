@@ -1,27 +1,39 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Debt, Account, DebtPayment } from '../../types';
 import { Icon } from '../Icon';
-import { rp, num, ini, fmtDue } from '../../utils/formatters';
+import { rp, num, fmtDue } from '../../utils/formatters';
 
 interface DebtsViewProps {
   debts: Debt[];
   debtPayments: DebtPayment[];
   accounts: Account[];
-  onToggleDebt: (debtId: string) => void;
+  onToggleDebt: (debtId: string) => Promise<void> | void;
   onAddDebt: (debt: {
     person: string;
     note: string;
     amount: number;
     type: 'utang' | 'piutang';
     due_date: string;
-  }) => void;
+  }) => Promise<void> | void;
   onRecordPayment: (params: {
     debtId: string;
     accountId: string;
     amount: number;
     note?: string;
-  }) => void;
+  }) => Promise<void> | void;
+  onRefreshWallets?: () => Promise<void>;
 }
+
+const getWalletDisplayBalance = (w: Account, transactionsFallback?: number): number => {
+  const raw = w.current_balance ?? w.balance;
+  if (raw !== undefined && raw !== null && Number.isFinite(Number(raw))) {
+    return Number(raw);
+  }
+  if (transactionsFallback !== undefined && Number.isFinite(transactionsFallback)) {
+    return transactionsFallback;
+  }
+  return Number(w.initial_balance) || 0;
+};
 
 export const DebtsView: React.FC<DebtsViewProps> = ({
   debts,
@@ -30,6 +42,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
   onToggleDebt,
   onAddDebt,
   onRecordPayment,
+  onRefreshWallets,
 }) => {
   const [showAddModal, setShowAddModal] = useState(false);
   const [selectedDebtForPayment, setSelectedDebtForPayment] = useState<Debt | null>(null);
@@ -41,18 +54,55 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
   const [amountStr, setAmountStr] = useState('');
   const [dueDateIso, setDueDateIso] = useState('');
   const [addError, setAddError] = useState('');
+  const [isSubmittingAdd, setIsSubmittingAdd] = useState(false);
 
   // Form states for Installment / Cicilan Payment
   const [paymentAmountStr, setPaymentAmountStr] = useState('');
   const [paymentAccountId, setPaymentAccountId] = useState(accounts[0]?.id || '');
   const [paymentNote, setPaymentNote] = useState('');
   const [paymentError, setPaymentError] = useState('');
+  const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
+  const [isRefreshingWallets, setIsRefreshingWallets] = useState(false);
+
+  // Guard against double-clicks when toggling paid status
+  const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({});
+  const togglingRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if ((!paymentAccountId || !accounts.some((a) => a.id === paymentAccountId)) && accounts.length > 0) {
+      setPaymentAccountId(accounts[0].id);
+    }
+  }, [accounts, paymentAccountId]);
+
+  useEffect(() => {
+    if (!selectedDebtForPayment || !onRefreshWallets) return;
+    let active = true;
+    setIsRefreshingWallets(true);
+    Promise.resolve(onRefreshWallets())
+      .catch(() => {})
+      .finally(() => {
+        if (active && isMountedRef.current) {
+          setIsRefreshingWallets(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedDebtForPayment?.id, onRefreshWallets]);
 
   // Perhitungan sisa utang/piutang dengan memperhitungkan riwayat cicilan
   const getRemainingAmount = (debt: Debt) => {
     const payments = debtPayments.filter((p) => p.debt_id === debt.id);
-    const sumPaid = payments.reduce((s, p) => s + p.amount, 0);
-    return Math.max(0, debt.amount - sumPaid);
+    const sumPaid = payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    return Math.max(0, (Number(debt.amount) || 0) - sumPaid);
   };
 
   const utangTotal = debts
@@ -65,8 +115,27 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
 
   const netPosition = piutangTotal - utangTotal;
 
-  const handleSaveDebt = (e: React.FormEvent) => {
+  const handleToggleChecklist = async (debtId: string) => {
+    if (togglingRef.current.has(debtId)) return;
+    togglingRef.current.add(debtId);
+    setTogglingIds((prev) => ({ ...prev, [debtId]: true }));
+    try {
+      await onToggleDebt(debtId);
+    } finally {
+      togglingRef.current.delete(debtId);
+      if (isMountedRef.current) {
+        setTogglingIds((prev) => {
+          const next = { ...prev };
+          delete next[debtId];
+          return next;
+        });
+      }
+    }
+  };
+
+  const handleSaveDebt = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingAdd) return;
     setAddError('');
     if (!person.trim()) {
       setAddError('Isi nama orang.');
@@ -78,30 +147,37 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
       return;
     }
 
-    let dueStr = '-';
-    if (dueDateIso) {
-      const dt = new Date(dueDateIso + 'T00:00');
-      const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-      dueStr = `${dt.getDate()} ${mon[dt.getMonth()]}`;
+    setIsSubmittingAdd(true);
+    try {
+      await onAddDebt({
+        person: person.trim(),
+        note: note.trim() || 'Tanpa keterangan',
+        amount: amt,
+        type: addType,
+        due_date: dueDateIso ? dueDateIso.slice(0, 10) : '',
+      });
+
+      if (isMountedRef.current) {
+        setShowAddModal(false);
+        setPerson('');
+        setNote('');
+        setAmountStr('');
+        setDueDateIso('');
+      }
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setAddError(err?.message || 'Gagal mencatat utang/piutang.');
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsSubmittingAdd(false);
+      }
     }
-
-    onAddDebt({
-      person: person.trim(),
-      note: note.trim() || 'Tanpa keterangan',
-      amount: amt,
-      type: addType,
-      due_date: dueStr,
-    });
-
-    setShowAddModal(false);
-    setPerson('');
-    setNote('');
-    setAmountStr('');
-    setDueDateIso('');
   };
 
-  const handleExecutePayment = (e: React.FormEvent) => {
+  const handleExecutePayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingPayment) return;
     setPaymentError('');
     if (!selectedDebtForPayment) return;
 
@@ -111,22 +187,40 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
       return;
     }
 
+    if (!paymentAccountId) {
+      setPaymentError('Pilih dompet pembayaran.');
+      return;
+    }
+
     const remaining = getRemainingAmount(selectedDebtForPayment);
     if (amt > remaining) {
       setPaymentError(`Nominal melebihi sisa kewajiban (${rp(remaining)}).`);
       return;
     }
 
-    onRecordPayment({
-      debtId: selectedDebtForPayment.id,
-      accountId: paymentAccountId,
-      amount: amt,
-      note: paymentNote.trim() || 'Cicilan',
-    });
+    setIsSubmittingPayment(true);
+    try {
+      await onRecordPayment({
+        debtId: selectedDebtForPayment.id,
+        accountId: paymentAccountId,
+        amount: amt,
+        note: paymentNote.trim() || 'Cicilan',
+      });
 
-    setSelectedDebtForPayment(null);
-    setPaymentAmountStr('');
-    setPaymentNote('');
+      if (isMountedRef.current) {
+        setSelectedDebtForPayment(null);
+        setPaymentAmountStr('');
+        setPaymentNote('');
+      }
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setPaymentError(err?.message || 'Gagal mencatat cicilan.');
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsSubmittingPayment(false);
+      }
+    }
   };
 
   const renderSection = (type: 'utang' | 'piutang', title: string) => {
@@ -145,27 +239,44 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
             const remaining = getRemainingAmount(d);
             const payments = debtPayments.filter((p) => p.debt_id === d.id);
             const isPartial = payments.length > 0 && !d.is_paid;
+            const isToggling = Boolean(togglingIds[d.id]);
+            const dueLabel = fmtDue(d.due_date);
+            const dueDisplay =
+              dueLabel === 'Tanpa jatuh tempo' ? dueLabel : `Jatuh tempo ${dueLabel}`;
 
             return (
               <div
                 key={d.id}
-                className={`chk ${d.is_paid ? 'd' : ''}`}
-                style={{ cursor: 'pointer' }}
-                onClick={() => onToggleDebt(d.id)}
+                role="button"
+                tabIndex={0}
+                aria-pressed={d.is_paid}
+                aria-busy={isToggling}
+                className={`chk cursor-pointer ${d.is_paid ? 'd' : ''}`}
+                style={{
+                  cursor: isToggling ? 'wait' : 'pointer',
+                  opacity: isToggling ? 0.72 : undefined,
+                }}
+                onClick={() => void handleToggleChecklist(d.id)}
+                onKeyDown={(e) => {
+                  if (e.key === ' ' || e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleToggleChecklist(d.id);
+                  }
+                }}
               >
-                <span className="o">{d.is_paid && <Icon name="check" />}</span>
+                <span className="o" aria-hidden="true">
+                  {d.is_paid && <Icon name="check" />}
+                </span>
 
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                     <b>{d.person} · {d.note}</b>
                     {isPartial && <em className="bdg lm">Dicicil ({payments.length}x)</em>}
                   </div>
                   <small>
                     {d.is_paid
                       ? 'Lunas'
-                      : `Jatuh tempo ${d.due_date}${
-                          isPartial ? ` · Sisa: ${rp(remaining)}` : ''
-                        }`}
+                      : `${dueDisplay}${isPartial ? ` · Sisa: ${rp(remaining)}` : ''}`}
                   </small>
                 </div>
 
@@ -178,6 +289,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                       style={{ padding: '6px 12px', fontSize: '12px', borderRadius: '99px' }}
                       onClick={(e) => {
                         e.stopPropagation();
+                        setPaymentError('');
                         setSelectedDebtForPayment(d);
                         setPaymentAmountStr(remaining ? remaining.toLocaleString('id-ID') : '');
                       }}
@@ -204,7 +316,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
           <p>Tandai yang sudah lunas, sisanya tetap terpantau</p>
         </div>
         <div className="pr">
-          <button className="btn lime" onClick={() => setShowAddModal(true)}>
+          <button type="button" className="btn lime" onClick={() => setShowAddModal(true)}>
             <Icon name="plus" />
             Catat baru
           </button>
@@ -235,7 +347,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
 
       {/* MODAL CATAT UTANG/PIUTANG BARU */}
       {showAddModal && (
-        <div className="md" onClick={() => setShowAddModal(false)}>
+        <div className="md" onClick={() => !isSubmittingAdd && setShowAddModal(false)}>
           <div className="mb" onClick={(e) => e.stopPropagation()}>
             <h3>Catat utang atau piutang</h3>
             <div
@@ -252,6 +364,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                 type="button"
                 className={addType === 'utang' ? 'on' : ''}
                 onClick={() => setAddType('utang')}
+                disabled={isSubmittingAdd}
               >
                 Utang saya
               </button>
@@ -259,6 +372,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                 type="button"
                 className={addType === 'piutang' ? 'on' : ''}
                 onClick={() => setAddType('piutang')}
+                disabled={isSubmittingAdd}
               >
                 Piutang
               </button>
@@ -272,6 +386,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                   placeholder="Contoh: Bayu"
                   value={person}
                   onChange={(e) => setPerson(e.target.value)}
+                  disabled={isSubmittingAdd}
                 />
               </label>
 
@@ -282,6 +397,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                   placeholder="Contoh: Pinjam makan malam"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
+                  disabled={isSubmittingAdd}
                 />
               </label>
 
@@ -291,6 +407,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                   inputMode="numeric"
                   placeholder="Rp 0"
                   value={amountStr}
+                  disabled={isSubmittingAdd}
                   onChange={(e) => {
                     const n = num(e.target.value);
                     setAmountStr(n ? n.toLocaleString('id-ID') : '');
@@ -299,22 +416,28 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
               </label>
 
               <label className="fld">
-                Jatuh tempo
+                Jatuh tempo (opsional)
                 <input
                   type="date"
                   value={dueDateIso}
                   onChange={(e) => setDueDateIso(e.target.value)}
+                  disabled={isSubmittingAdd}
                 />
               </label>
 
               {addError && <p className="er">{addError}</p>}
 
               <div className="mact">
-                <button type="button" className="chip" onClick={() => setShowAddModal(false)}>
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={() => setShowAddModal(false)}
+                  disabled={isSubmittingAdd}
+                >
                   Batal
                 </button>
-                <button type="submit" className="btn lime">
-                  Simpan
+                <button type="submit" className="btn lime" disabled={isSubmittingAdd}>
+                  {isSubmittingAdd ? 'Menyimpan...' : 'Simpan'}
                 </button>
               </div>
             </form>
@@ -324,7 +447,10 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
 
       {/* MODAL BAYAR SEBAGIAN / CICILAN ATOMIK */}
       {selectedDebtForPayment && (
-        <div className="md" onClick={() => setSelectedDebtForPayment(null)}>
+        <div
+          className="md"
+          onClick={() => !isSubmittingPayment && setSelectedDebtForPayment(null)}
+        >
           <div className="mb" onClick={(e) => e.stopPropagation()}>
             <h3>
               {selectedDebtForPayment.type === 'utang' ? 'Bayar Cicilan Utang' : 'Terima Cicilan Piutang'}
@@ -341,6 +467,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                   inputMode="numeric"
                   placeholder="Rp 0"
                   value={paymentAmountStr}
+                  disabled={isSubmittingPayment}
                   onChange={(e) => {
                     const n = num(e.target.value);
                     setPaymentAmountStr(n ? n.toLocaleString('id-ID') : '');
@@ -355,10 +482,11 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                 <select
                   value={paymentAccountId}
                   onChange={(e) => setPaymentAccountId(e.target.value)}
+                  disabled={isSubmittingPayment || isRefreshingWallets}
                 >
                   {accounts.map((w) => (
                     <option key={w.id} value={w.id}>
-                      {w.name} ({rp(w.initial_balance)})
+                      {w.name} ({rp(getWalletDisplayBalance(w))})
                     </option>
                   ))}
                 </select>
@@ -370,6 +498,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                   placeholder="Contoh: Cicilan ke-1"
                   value={paymentNote}
                   onChange={(e) => setPaymentNote(e.target.value)}
+                  disabled={isSubmittingPayment}
                 />
               </label>
 
@@ -380,11 +509,12 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                   type="button"
                   className="chip"
                   onClick={() => setSelectedDebtForPayment(null)}
+                  disabled={isSubmittingPayment}
                 >
                   Batal
                 </button>
-                <button type="submit" className="btn lime">
-                  Catat Transaksi Cicilan
+                <button type="submit" className="btn lime" disabled={isSubmittingPayment}>
+                  {isSubmittingPayment ? 'Memproses...' : 'Catat Transaksi Cicilan'}
                 </button>
               </div>
             </form>

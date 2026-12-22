@@ -31,6 +31,8 @@ export interface Wallet {
   type: WalletType;
   note: string;
   initial_balance: number;
+  current_balance?: number;
+  balance?: number;
   is_priority: boolean;
   provider_code?: string;
   card_last4?: string;

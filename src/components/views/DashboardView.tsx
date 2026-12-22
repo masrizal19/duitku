@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Account, Transaction, Bill, Debt, ViewPage } from '../../types';
 import { Icon } from '../Icon';
-import { rp, ini, catIc, dshort } from '../../utils/formatters';
+import { rp, ini, catIc, dshort, fmtDue } from '../../utils/formatters';
 
 interface DashboardViewProps {
   accounts: Account[];
@@ -310,7 +310,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <span className="o">{b.is_paid && <Icon name="check" />}</span>
                     <span className="min-w-0">
                       <b>{b.title}</b>
-                      <small>{b.is_paid ? 'Lunas terverifikasi' : `Jatuh tempo ${b.due_date}`}</small>
+                      <small>
+                        {b.is_paid
+                          ? 'Lunas terverifikasi'
+                          : (() => {
+                              const label = fmtDue(b.due_date);
+                              return label === 'Tanpa jatuh tempo'
+                                ? label
+                                : `Jatuh tempo ${label}`;
+                            })()}
+                      </small>
                     </span>
                     <span className="ca tabular-nums">{rp(b.amount)}</span>
                   </button>
@@ -360,7 +369,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           </em>
                         </b>
                         <small>
-                          {d.note} · {d.due_date}
+                          {d.note} · {fmtDue(d.due_date)}
                         </small>
                       </div>
                     </div>

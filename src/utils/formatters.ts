@@ -62,11 +62,24 @@ export const dshort = (day: number): string => {
   return ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'][new Date(2026, 10, day).getDay()];
 };
 
-export const fmtDue = (isoDate: string): string => {
-  if (!isoDate) return '-';
-  const d = new Date(isoDate + 'T00:00');
-  if (isNaN(d.getTime())) return isoDate;
-  return `${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`;
+export const fmtDue = (isoDate?: string | null): string => {
+  const clean = String(isoDate ?? '').trim();
+  if (
+    !clean ||
+    clean === '-' ||
+    clean === 'null' ||
+    clean === 'undefined' ||
+    clean === '0000-00-00' ||
+    clean.startsWith('0000-00-00')
+  ) {
+    return 'Tanpa jatuh tempo';
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(clean)) {
+    const d = new Date(`${clean.slice(0, 10)}T00:00:00`);
+    if (Number.isNaN(d.getTime())) return 'Tanpa jatuh tempo';
+    return `${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`;
+  }
+  return clean;
 };
 
 // Export transactions to CSV
