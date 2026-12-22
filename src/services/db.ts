@@ -28,6 +28,7 @@ import {
   UserSettings,
   DatabaseStatus,
 } from '../types';
+import { normalizeAndSortWallets } from '../utils/walletBalance';
 
 const DEFAULT_SETTINGS: UserSettings = { notif: 1, kunci: 0, ringkas: 1, tgt: 1 };
 
@@ -351,7 +352,7 @@ export const dbService = {
         inner.insertId ??
         obj.insertId ??
         fallback.id ??
-        `w-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+        ''
     ).trim();
 
     const rawType = String(inner.type ?? fallback.type ?? 'Bank').trim();
@@ -396,8 +397,8 @@ export const dbService = {
       type: resolvedType,
       note: String(inner.note ?? fallback.note ?? '').trim(),
       initial_balance: resolvedInitialBalance,
-      current_balance: resolvedCurrentBalance ?? resolvedBalance ?? resolvedInitialBalance,
-      balance: resolvedBalance ?? resolvedCurrentBalance ?? resolvedInitialBalance,
+      current_balance: resolvedCurrentBalance,
+      balance: resolvedBalance,
       is_priority: parseBool(inner.is_priority ?? fallback.is_priority ?? false),
       provider_code: rawProvider ? String(rawProvider).trim() : undefined,
       card_last4: cleanLast4,
@@ -413,9 +414,10 @@ export const dbService = {
       method: 'GET',
       expectedUid: user.uid,
     });
-    return unwrapApiArray<Wallet>(payload)
+    const normalized = unwrapApiArray<Wallet>(payload)
       .filter((w) => w && typeof w === 'object')
       .map((w) => this.normalizeWallet(w, { user_id: user.uid }));
+    return normalizeAndSortWallets(normalized);
   },
 
   async getAccounts(uid: string): Promise<Wallet[]> {

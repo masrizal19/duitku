@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Account, Transaction, Bill, Debt, ViewPage } from '../../types';
 import { Icon } from '../Icon';
 import { rp, ini, catIc, dshort, fmtDue } from '../../utils/formatters';
+import { getWalletDisplayBalance } from '../../utils/walletBalance';
 
 interface DashboardViewProps {
   accounts: Account[];
@@ -29,14 +30,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [period, setPeriod] = useState<'Harian' | 'Mingguan' | 'Bulanan'>('Harian');
   const [selectedDay, setSelectedDay] = useState<number>(TODAY);
 
-  // Perhitungan saldo aktual dari setiap akun: initial_balance + transaksi
+  // Perhitungan saldo aktual dari setiap akun menggunakan helper terpusat
   const getAccountBalance = (accId: string) => {
     const acc = accounts.find((a) => a.id === accId);
-    if (!acc) return 0;
-    const txSum = transactions
-      .filter((t) => t.account_id === accId || t.wallet_id === accId)
-      .reduce((sum, t) => sum + (t.type === 'in' ? t.amount : -t.amount), 0);
-    return acc.initial_balance + txSum;
+    return getWalletDisplayBalance(acc, transactions);
   };
 
   const totalBalance = accounts.reduce((sum, a) => sum + getAccountBalance(a.id), 0);

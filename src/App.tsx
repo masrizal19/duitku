@@ -20,6 +20,7 @@ import { Icon } from './components/Icon';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PAGES } from './utils/constants';
 import { ini } from './utils/formatters';
+import { normalizeAndSortWallets } from './utils/walletBalance';
 import { authService, AuthUserInfo, isPasswordRecoveryUrl } from './services/auth';
 import { dbService } from './services/db';
 import {
@@ -154,7 +155,7 @@ export default function App() {
       ]);
 
       if (!isMountedRef.current || seq !== syncSeqRef.current) return;
-      setAccounts(Array.isArray(accs) ? accs : []);
+      setAccounts(normalizeAndSortWallets(Array.isArray(accs) ? accs : []));
       setCategories(Array.isArray(cats) ? cats : []);
       setTransactions(Array.isArray(txs) ? txs : []);
       setDebts(Array.isArray(dbts) ? dbts : []);
@@ -200,7 +201,7 @@ export default function App() {
         ]);
 
         if (!isMountedRef.current || seq !== syncSeqRef.current) return;
-        if (accs !== null) setAccounts(Array.isArray(accs) ? accs : []);
+        if (accs !== null) setAccounts(normalizeAndSortWallets(Array.isArray(accs) ? accs : []));
         if (cats !== null) setCategories(Array.isArray(cats) ? cats : []);
         if (txs !== null) setTransactions(Array.isArray(txs) ? txs : []);
         if (dbts !== null) setDebts(Array.isArray(dbts) ? dbts : []);
@@ -217,12 +218,20 @@ export default function App() {
     []
   );
 
+  const handleRefresh = useCallback(
+    async (options?: { silent?: boolean; scopes?: DataSyncScope[] }) => {
+      if (!user || !isMountedRef.current) return;
+      await syncFinancialData(user.uid, { force: true, scopes: options?.scopes });
+    },
+    [user, syncFinancialData]
+  );
+
   const refreshWalletsOnly = useCallback(async () => {
     if (!user || !isMountedRef.current) return;
     try {
       const latestWallets = await dbService.getWallets(user.uid);
       if (isMountedRef.current) {
-        setAccounts(Array.isArray(latestWallets) ? latestWallets : []);
+        setAccounts(normalizeAndSortWallets(Array.isArray(latestWallets) ? latestWallets : []));
       }
     } catch {
       // Pertahankan daftar dompet terakhir jika gagal menyegarkan
@@ -331,18 +340,50 @@ export default function App() {
       if (!isMountedRef.current) return;
       // Naikkan sequence agar fetch latar sebelumnya yang terlambat tidak menimpa state optimistic
       syncSeqRef.current += 1;
+
+      const txDate = new Date(`${normalizedTx.date}T00:00:00`);
+      const todayEnd = new Date();
+      todayEnd.setHours(23, 59, 59, 999);
+      const isFuture = !Number.isNaN(txDate.getTime()) && txDate > todayEnd;
+      const signedDelta = isFuture
+        ? 0
+        : normalizedTx.type === 'in'
+        ? Number(normalizedTx.amount) || 0
+        : -(Number(normalizedTx.amount) || 0);
+      const targetWalletId = String(normalizedTx.wallet_id || normalizedTx.account_id || '').trim();
+
       setTransactions((prev) => [
         normalizedTx,
         ...prev.filter((item) => item && item.id !== normalizedTx.id),
       ]);
+      if (signedDelta !== 0 && targetWalletId) {
+        setAccounts((prev) =>
+          normalizeAndSortWallets(
+            prev.map((w) => {
+              if (w.id !== targetWalletId) return w;
+              const nextCurrent =
+                typeof w.current_balance === 'number' && Number.isFinite(w.current_balance)
+                  ? w.current_balance + signedDelta
+                  : w.current_balance;
+              const nextBal =
+                typeof w.balance === 'number' && Number.isFinite(w.balance)
+                  ? w.balance + signedDelta
+                  : w.balance;
+              return {
+                ...w,
+                current_balance: nextCurrent,
+                balance: nextBal,
+              };
+            })
+          )
+        );
+      }
       setQuickIncomeWalletId(undefined);
 
-      const txDate = new Date(`${normalizedTx.date}T00:00:00`);
-      const isFuture = !Number.isNaN(txDate.getTime()) && txDate > new Date(2026, 10, 12, 23, 59);
       showToast(isFuture ? 'Transaksi terjadwal disimpan' : 'Transaksi disimpan');
       navigateTo('transaksi');
 
-      notifyDataSync('mutation');
+      emitDataSync(['wallets', 'transactions']);
     } catch (err: any) {
       const msg = err?.message || 'Gagal menyimpan transaksi';
       showToast(msg);
@@ -353,11 +394,39 @@ export default function App() {
   // Handler: Hapus Transaksi
   const handleDeleteTransaction = async (txId: string) => {
     if (!user) return;
+    const deletedTx = transactions.find((t) => t.id === txId);
     try {
       await dbService.deleteTransaction(user.uid, txId);
       setTransactions((prev) => prev.filter((t) => t.id !== txId));
+      if (deletedTx) {
+        const walletId = String(deletedTx.wallet_id || deletedTx.account_id || '').trim();
+        const revertDelta =
+          deletedTx.type === 'in'
+            ? -(Number(deletedTx.amount) || 0)
+            : Number(deletedTx.amount) || 0;
+        if (walletId && revertDelta !== 0) {
+          setAccounts((prev) =>
+            normalizeAndSortWallets(
+              prev.map((w) => {
+                if (w.id !== walletId) return w;
+                return {
+                  ...w,
+                  current_balance:
+                    typeof w.current_balance === 'number' && Number.isFinite(w.current_balance)
+                      ? w.current_balance + revertDelta
+                      : w.current_balance,
+                  balance:
+                    typeof w.balance === 'number' && Number.isFinite(w.balance)
+                      ? w.balance + revertDelta
+                      : w.balance,
+                };
+              })
+            )
+          );
+        }
+      }
       showToast('Transaksi dihapus');
-      notifyDataSync('mutation');
+      emitDataSync(['wallets', 'transactions']);
     } catch (err: any) {
       showToast('Gagal menghapus transaksi: ' + (err.message || 'Error'));
     }
@@ -366,12 +435,43 @@ export default function App() {
   // Handler: Hapus Massal Transaksi Terpilih
   const handleBulkDeleteTransactions = async (txIds: string[]) => {
     if (!user || txIds.length === 0) return;
+    const idSet = new Set(txIds);
+    const removedTxs = transactions.filter((t) => idSet.has(t.id));
     try {
       await dbService.deleteTransactions(user.uid, txIds);
-      const idSet = new Set(txIds);
       setTransactions((prev) => prev.filter((t) => !idSet.has(t.id)));
+      if (removedTxs.length > 0) {
+        const deltaByWallet = new Map<string, number>();
+        removedTxs.forEach((tx) => {
+          const walletId = String(tx.wallet_id || tx.account_id || '').trim();
+          if (!walletId) return;
+          const revertDelta = tx.type === 'in' ? -(Number(tx.amount) || 0) : Number(tx.amount) || 0;
+          deltaByWallet.set(walletId, (deltaByWallet.get(walletId) || 0) + revertDelta);
+        });
+        if (deltaByWallet.size > 0) {
+          setAccounts((prev) =>
+            normalizeAndSortWallets(
+              prev.map((w) => {
+                const delta = deltaByWallet.get(w.id);
+                if (!delta) return w;
+                return {
+                  ...w,
+                  current_balance:
+                    typeof w.current_balance === 'number' && Number.isFinite(w.current_balance)
+                      ? w.current_balance + delta
+                      : w.current_balance,
+                  balance:
+                    typeof w.balance === 'number' && Number.isFinite(w.balance)
+                      ? w.balance + delta
+                      : w.balance,
+                };
+              })
+            )
+          );
+        }
+      }
       showToast(`${txIds.length} transaksi dihapus`);
-      notifyDataSync('mutation');
+      emitDataSync(['wallets', 'transactions']);
     } catch (err: any) {
       showToast('Gagal menghapus transaksi terpilih: ' + (err.message || 'Error'));
       throw err;
@@ -618,7 +718,7 @@ export default function App() {
       if (!isMountedRef.current) return;
       setTransactions(latestTxs);
       setDebts(latestDebts);
-      setAccounts(latestWallets);
+      setAccounts(normalizeAndSortWallets(latestWallets));
 
       showToast(result.isFullyPaid ? 'Cicilan dicatat & utang telah lunas!' : 'Cicilan berhasil dicatat');
       emitDataSync(['debts', 'transactions', 'wallets']);
@@ -643,14 +743,14 @@ export default function App() {
         const base = created.is_priority
           ? prev.map((w) => ({ ...w, is_priority: false }))
           : prev;
-        return [...base.filter((w) => w.id !== created.id), created];
+        return normalizeAndSortWallets([...base.filter((w) => w.id !== created.id), created]);
       });
       showToast('Dompet ditambahkan');
 
       const latestWallets = await dbService.getWallets(user.uid);
       if (isMountedRef.current) {
         syncSeqRef.current += 1;
-        setAccounts(latestWallets);
+        setAccounts(normalizeAndSortWallets(latestWallets));
       }
       notifyDataSync('mutation');
     } catch (err: any) {
@@ -666,7 +766,7 @@ export default function App() {
     try {
       await dbService.setPriorityAccount(user.uid, walletId);
       setAccounts((prev) =>
-        prev.map((w) => ({ ...w, is_priority: w.id === walletId }))
+        normalizeAndSortWallets(prev.map((w) => ({ ...w, is_priority: w.id === walletId })))
       );
       showToast('Dompet prioritas diubah');
       notifyDataSync('mutation');
@@ -693,10 +793,15 @@ export default function App() {
     if (!user) return;
     try {
       await dbService.transferBalance(user.uid, fromId, toId, amount);
-      const latestTxs = await dbService.getTransactions(user.uid);
+      const [latestTxs, latestWallets] = await Promise.all([
+        dbService.getTransactions(user.uid),
+        dbService.getWallets(user.uid),
+      ]);
+      if (!isMountedRef.current) return;
       setTransactions(latestTxs);
+      setAccounts(normalizeAndSortWallets(latestWallets));
       showToast('Transfer berhasil');
-      notifyDataSync('mutation');
+      emitDataSync(['wallets', 'transactions']);
     } catch (err: any) {
       showToast('Gagal transfer: ' + (err.message || 'Error'));
     }
@@ -975,11 +1080,14 @@ export default function App() {
 
           {currentPage === 'tambah' && (
             <AddTransactionView
+              wallets={accounts}
               accounts={accounts}
+              transactions={transactions}
               categories={categories}
               initialType={quickIncomeWalletId ? 'in' : 'out'}
               initialAccountId={quickIncomeWalletId}
               onSave={handleSaveTransaction}
+              onRefresh={handleRefresh}
               onNavigate={navigateTo}
             />
           )}
@@ -1004,6 +1112,7 @@ export default function App() {
               debts={debts}
               debtPayments={debtPayments}
               accounts={accounts}
+              transactions={transactions}
               onToggleDebt={handleToggleDebt}
               onAddDebt={handleAddDebt}
               onUpdateDebt={handleUpdateDebt}

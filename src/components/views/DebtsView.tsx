@@ -3,6 +3,7 @@ import {
   Debt,
   DebtType,
   Account,
+  Transaction,
   DebtPayment,
   UpdateDebtInput,
   DuplicateDebtOverrides,
@@ -10,11 +11,13 @@ import {
 import { Icon } from '../Icon';
 import { MONTH_NAMES, FULL_MONTH_NAMES } from '../../utils/constants';
 import { rp, num, fmtDue } from '../../utils/formatters';
+import { getWalletDisplayBalance, normalizeAndSortWallets } from '../../utils/walletBalance';
 
 interface DebtsViewProps {
   debts: Debt[];
   debtPayments: DebtPayment[];
   accounts: Account[];
+  transactions?: Transaction[];
   onToggleDebt: (debtId: string) => Promise<void> | void;
   onAddDebt: (debt: {
     person: string;
@@ -48,17 +51,6 @@ interface ActionMenuState {
 
 const LONG_PRESS_MS = 3000;
 const MOVE_CANCEL_THRESHOLD_PX = 10;
-
-const getWalletDisplayBalance = (w: Account, transactionsFallback?: number): number => {
-  const raw = w.current_balance ?? w.balance;
-  if (raw !== undefined && raw !== null && Number.isFinite(Number(raw))) {
-    return Number(raw);
-  }
-  if (transactionsFallback !== undefined && Number.isFinite(transactionsFallback)) {
-    return transactionsFallback;
-  }
-  return Number(w.initial_balance) || 0;
-};
 
 function getCurrentYearMonth(): string {
   const now = new Date();
@@ -119,6 +111,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
   debts,
   debtPayments,
   accounts,
+  transactions = [],
   onToggleDebt,
   onAddDebt,
   onUpdateDebt,
@@ -127,6 +120,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
   onRecordPayment,
   onRefreshWallets,
 }) => {
+  const safeAccounts = useMemo(() => normalizeAndSortWallets(accounts), [accounts]);
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [showAddModal, setShowAddModal] = useState(false);
   const [selectedDebtForPayment, setSelectedDebtForPayment] = useState<Debt | null>(null);
@@ -1465,9 +1459,9 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                   onChange={(e) => setPaymentAccountId(e.target.value)}
                   disabled={isSubmittingPayment || isRefreshingWallets}
                 >
-                  {accounts.map((w) => (
+                  {safeAccounts.map((w) => (
                     <option key={w.id} value={w.id}>
-                      {w.name} ({rp(getWalletDisplayBalance(w))})
+                      {w.name} ({rp(getWalletDisplayBalance(w, transactions))})
                     </option>
                   ))}
                 </select>

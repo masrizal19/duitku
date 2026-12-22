@@ -1,10 +1,14 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Account, Category, ViewPage } from '../../types';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { Account, Category, Transaction, ViewPage } from '../../types';
+import { DataSyncScope } from '../../lib/push';
 import { Icon } from '../Icon';
 import { rp, num, catIc, wIcon } from '../../utils/formatters';
+import { getWalletDisplayBalance, normalizeAndSortWallets } from '../../utils/walletBalance';
 
 interface AddTransactionViewProps {
-  accounts: Account[];
+  wallets?: Account[];
+  accounts?: Account[];
+  transactions?: Transaction[];
   categories: Category[];
   initialType?: 'in' | 'out';
   initialAccountId?: string;
@@ -17,55 +21,74 @@ interface AddTransactionViewProps {
     date: string;
     receipt_url?: string;
   }) => Promise<void> | void;
+  onRefresh?: (options?: {
+    silent?: boolean;
+    scopes?: DataSyncScope[];
+  }) => Promise<void> | void;
   onNavigate: (page: ViewPage) => void;
 }
 
+function getTodayIsoDate(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
-  accounts = [],
+  wallets,
+  accounts,
+  transactions = [],
   categories = [],
   initialType = 'out',
   initialAccountId,
   onSave,
+  onRefresh,
 }) => {
-  const safeAccounts = Array.isArray(accounts) ? accounts : [];
+  const safeWallets = useMemo(() => {
+    const raw = Array.isArray(wallets) ? wallets : Array.isArray(accounts) ? accounts : [];
+    return normalizeAndSortWallets(raw);
+  }, [wallets, accounts]);
+
+  const safeTransactions = Array.isArray(transactions) ? transactions : [];
   const safeCategories = Array.isArray(categories) ? categories : [];
 
   const [type, setType] = useState<'in' | 'out'>(initialType);
   const [amountStr, setAmountStr] = useState('');
   const [title, setTitle] = useState('');
-  const [date, setDate] = useState('2026-11-12');
+  const [date, setDate] = useState(() => getTodayIsoDate());
   const [receiptName, setReceiptName] = useState('');
   const [formError, setFormError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isMountedRef = useRef(true);
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+
   useEffect(() => {
     isMountedRef.current = true;
+    void onRefreshRef.current?.({ silent: true, scopes: ['wallets', 'transactions'] });
     return () => {
       isMountedRef.current = false;
     };
   }, []);
 
   const defaultWalletId =
-    initialAccountId ||
-    safeAccounts.find((a) => String(a?.name ?? '').includes('BCA'))?.id ||
-    safeAccounts[0]?.id ||
-    '';
+    initialAccountId && safeWallets.some((w) => w.id === initialAccountId)
+      ? initialAccountId
+      : safeWallets[0]?.id || '';
   const [selectedWalletId, setSelectedWalletId] = useState<string>(defaultWalletId);
 
   useEffect(() => {
-    if (initialAccountId && safeAccounts.some((a) => a.id === initialAccountId)) {
+    if (initialAccountId && safeWallets.some((a) => a.id === initialAccountId)) {
       setSelectedWalletId(initialAccountId);
       return;
     }
-    if (!selectedWalletId || !safeAccounts.some((a) => a.id === selectedWalletId)) {
-      setSelectedWalletId(
-        safeAccounts.find((a) => String(a?.name ?? '').includes('BCA'))?.id ||
-          safeAccounts[0]?.id ||
-          ''
-      );
+    if (!selectedWalletId || !safeWallets.some((a) => a.id === selectedWalletId)) {
+      setSelectedWalletId(safeWallets[0]?.id || '');
     }
-  }, [initialAccountId, safeAccounts, selectedWalletId]);
+  }, [initialAccountId, safeWallets, selectedWalletId]);
 
   const availableCats = safeCategories.filter((c) => c?.type === type);
   const [selectedCategory, setSelectedCategory] = useState<string>(
@@ -123,16 +146,14 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
       return;
     }
 
-    const walletId = selectedWalletId || safeAccounts[0]?.id || '';
+    const walletId = selectedWalletId || safeWallets[0]?.id || '';
     if (!walletId) {
       setFormError('Pilih dompet/akun terlebih dahulu.');
       return;
     }
 
     const safeCat = (selectedCategory || '').trim() || (type === 'out' ? 'Makan' : 'Gaji');
-    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(date)
-      ? date
-      : new Date().toISOString().split('T')[0];
+    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : getTodayIsoDate();
 
     setFormError('');
     setIsSubmitting(true);
@@ -146,6 +167,7 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
         date: safeDate,
         receipt_url: receiptName || undefined,
       });
+      void onRefreshRef.current?.({ silent: true, scopes: ['wallets', 'transactions'] });
     } catch (err: any) {
       if (isMountedRef.current) {
         setFormError(err?.message || 'Gagal menyimpan transaksi. Silakan coba lagi.');
@@ -157,13 +179,15 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
     }
   };
 
-  const currentWallet = safeAccounts.find((a) => a.id === selectedWalletId) || safeAccounts[0];
+  const currentWallet = safeWallets.find((a) => a.id === selectedWalletId) || safeWallets[0];
   const parsedAmount = num(amountStr);
   const parsedDate = date ? new Date(`${date}T00:00:00`) : new Date(NaN);
   const isDateValid = !Number.isNaN(parsedDate.getTime());
-  const isScheduled = isDateValid && parsedDate > new Date(2026, 10, 12, 23, 59);
+  const todayEnd = new Date();
+  todayEnd.setHours(23, 59, 59, 999);
+  const isScheduled = isDateValid && parsedDate > todayEnd;
 
-  const currentWalletBalance = Number(currentWallet?.initial_balance) || 0;
+  const currentWalletBalance = getWalletDisplayBalance(currentWallet, safeTransactions);
   const projectedBalance =
     currentWalletBalance + (isScheduled ? 0 : type === 'in' ? parsedAmount : -parsedAmount);
 
@@ -274,26 +298,29 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
             <div className="fld">
               <span>{type === 'in' ? 'Masuk ke dompet / rekening' : 'Bayar dari dompet / rekening'}</span>
               <div className="wos" id="wos">
-                {safeAccounts.map((w) => (
-                  <button
-                    key={w.id}
-                    type="button"
-                    className={`wo ${selectedWalletId === w.id ? 'on' : ''}`}
-                    onClick={() => setSelectedWalletId(w.id)}
-                    disabled={isSubmitting}
-                  >
-                    <span className="wi2">
-                      <Icon name={wIcon(w.type)} />
-                    </span>
-                    <span>
-                      <b>{w.name}</b>
-                      <small>{rp(Number(w.initial_balance) || 0)}</small>
-                    </span>
-                    <span className="ck">
-                      <Icon name="check" />
-                    </span>
-                  </button>
-                ))}
+                {safeWallets.map((w) => {
+                  const displayBalance = getWalletDisplayBalance(w, safeTransactions);
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      className={`wo ${selectedWalletId === w.id ? 'on' : ''}`}
+                      onClick={() => setSelectedWalletId(w.id)}
+                      disabled={isSubmitting}
+                    >
+                      <span className="wi2">
+                        <Icon name={wIcon(w.type)} />
+                      </span>
+                      <span>
+                        <b>{w.name}</b>
+                        <small className="tabular-nums">{rp(displayBalance)}</small>
+                      </span>
+                      <span className="ck">
+                        <Icon name="check" />
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -305,8 +332,6 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
                 type="date"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                min="2026-11-01"
-                max="2026-11-30"
                 disabled={isSubmitting}
               />
             </label>
@@ -403,7 +428,9 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
                 ? 'Terjadwal, saldo belum berubah'
                 : `Saldo ${currentWallet?.name || ''} setelah transaksi`}
             </span>
-            <b className={projectedBalance < 0 ? 'neg' : ''}>{rp(projectedBalance)}</b>
+            <b className={`tabular-nums ${projectedBalance < 0 ? 'neg' : ''}`}>
+              {rp(projectedBalance)}
+            </b>
           </div>
         </aside>
       </div>

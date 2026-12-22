@@ -3,6 +3,7 @@ import { Account, CreateWalletInput, Transaction, ViewPage } from '../../types';
 import { Icon } from '../Icon';
 import { rp, num, wIcon } from '../../utils/formatters';
 import { BANKS, ATM_CARD_COLORS } from '../../utils/constants';
+import { getWalletDisplayBalance, normalizeAndSortWallets } from '../../utils/walletBalance';
 
 interface WalletsViewProps {
   accounts: Account[];
@@ -81,28 +82,28 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
     }
   }, [accounts, transferFromId, transferToId]);
 
+  const safeAccounts = React.useMemo(() => normalizeAndSortWallets(accounts), [accounts]);
+
   const selectedBank = BANKS[selectedBankIdx] || BANKS[0];
   const isCustomAtm = Boolean(selectedBank?.isCustomAtm || selectedBank?.type === 'ATM');
 
-  // Perhitungan saldo tiap akun
+  // Perhitungan saldo tiap akun menggunakan helper terpusat
   const getAccountBalance = (accId: string) => {
-    const acc = accounts.find((a) => a.id === accId);
-    if (!acc) return 0;
-    const txSum = transactions
-      .filter((t) => t.account_id === accId || t.wallet_id === accId)
-      .reduce((sum, t) => sum + (t.type === 'in' ? Number(t.amount) || 0 : -(Number(t.amount) || 0)), 0);
-    return (Number(acc.initial_balance) || 0) + txSum;
+    const acc = safeAccounts.find((a) => a.id === accId);
+    return getWalletDisplayBalance(acc, transactions);
   };
 
-  const totalBalance = accounts.reduce((sum, a) => sum + getAccountBalance(a.id), 0);
+  const totalBalance = safeAccounts.reduce((sum, a) => sum + getWalletDisplayBalance(a, transactions), 0);
 
   // Filter accounts
-  const filteredAccounts = accounts.filter(
+  const filteredAccounts = safeAccounts.filter(
     (w) => walletFilter === 'Semua' || w.type === walletFilter
   );
 
   // Top wallet for allocation insight
-  const sortedByBal = [...accounts].sort((a, b) => getAccountBalance(b.id) - getAccountBalance(a.id));
+  const sortedByBal = [...safeAccounts].sort(
+    (a, b) => getWalletDisplayBalance(b, transactions) - getWalletDisplayBalance(a, transactions)
+  );
   const topWallet = sortedByBal[0];
   const topShare = totalBalance > 0 && topWallet ? Math.round((getAccountBalance(topWallet.id) / totalBalance) * 100) : 0;
 
