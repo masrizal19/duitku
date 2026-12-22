@@ -44,6 +44,7 @@ export const IC: Record<string, string> = {
   down2: 'M3 7l6 6 4-4 8 8M15 17h6v-6',
   user: 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21a8 8 0 0 1 16 0',
   download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
+  card: 'M3 6h18v12H3zM3 10h18M7 14h4',
 };
 
 export const CI: Record<string, string> = {
@@ -68,18 +69,37 @@ export const PAGES: Array<[string, string, string]> = [
   ['pengaturan', 'Pengaturan', 'gear'],
 ];
 
-export const BANKS: Array<[string, 'Bank' | 'E-Wallet' | 'Tunai']> = [
-  ['BNI', 'Bank'],
-  ['BCA', 'Bank'],
-  ['Mandiri', 'Bank'],
-  ['BRI', 'Bank'],
-  ['CIMB Niaga', 'Bank'],
-  ['Bank Jago', 'Bank'],
-  ['SeaBank', 'Bank'],
-  ['GoPay', 'E-Wallet'],
-  ['OVO', 'E-Wallet'],
-  ['DANA', 'E-Wallet'],
-  ['Tunai', 'Tunai'],
+export interface BankOption {
+  name: string;
+  type: 'Bank' | 'E-Wallet' | 'Tunai' | 'ATM';
+  provider_code: string;
+  isCustomAtm?: boolean;
+}
+
+export const BANKS: BankOption[] = [
+  { name: 'BNI', type: 'Bank', provider_code: 'BNI' },
+  { name: 'BCA', type: 'Bank', provider_code: 'BCA' },
+  { name: 'Mandiri', type: 'Bank', provider_code: 'MANDIRI' },
+  { name: 'BRI', type: 'Bank', provider_code: 'BRI' },
+  { name: 'CIMB Niaga', type: 'Bank', provider_code: 'CIMB' },
+  { name: 'Bank Jago', type: 'Bank', provider_code: 'JAGO' },
+  { name: 'SeaBank', type: 'Bank', provider_code: 'SEABANK' },
+  { name: 'Krom Bank', type: 'Bank', provider_code: 'KROM' },
+  { name: 'GoPay', type: 'E-Wallet', provider_code: 'GOPAY' },
+  { name: 'OVO', type: 'E-Wallet', provider_code: 'OVO' },
+  { name: 'DANA', type: 'E-Wallet', provider_code: 'DANA' },
+  { name: 'Tunai', type: 'Tunai', provider_code: 'CASH' },
+  { name: 'ATM Kustom', type: 'ATM', provider_code: 'CUSTOM_ATM', isCustomAtm: true },
+];
+
+export const ATM_CARD_COLORS: Array<{ label: string; value: string; lightText: boolean }> = [
+  { label: 'Ungu Gelap', value: '#3a2a5c', lightText: true },
+  { label: 'Lavender', value: '#6f58b8', lightText: true },
+  { label: 'Lime', value: '#d3f75f', lightText: false },
+  { label: 'Midnight', value: '#1e293b', lightText: true },
+  { label: 'Emerald', value: '#0f766e', lightText: true },
+  { label: 'Rose', value: '#be185d', lightText: true },
+  { label: 'Amber', value: '#b45309', lightText: true },
 ];
 
 export const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];

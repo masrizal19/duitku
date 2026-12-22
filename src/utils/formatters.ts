@@ -32,7 +32,7 @@ export const catIc = (name: string): string => {
 };
 
 export const wIcon = (type: string): string => {
-  return type === 'Bank' ? 'bank' : type === 'E-Wallet' ? 'phone' : 'cash';
+  return type === 'Bank' ? 'bank' : type === 'ATM' ? 'card' : type === 'E-Wallet' ? 'phone' : 'cash';
 };
 
 export const esc = (s: string): string => {

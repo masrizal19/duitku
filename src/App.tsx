@@ -25,6 +25,7 @@ import { dbService } from './services/db';
 import { initPushAndSync, unregisterDevicePush } from './lib/push';
 import {
   Account,
+  CreateWalletInput,
   Transaction,
   Category,
   Debt,
@@ -413,22 +414,32 @@ export default function App() {
   };
 
   // Handler: Tambah Dompet
-  const handleAddWallet = async (walletData: {
-    name: string;
-    type: 'Bank' | 'E-Wallet' | 'Tunai';
-    note: string;
-    initial_balance: number;
-  }) => {
+  const handleAddWallet = async (walletData: CreateWalletInput) => {
     if (!user) return;
     try {
       const created = await dbService.createAccount(user.uid, {
         ...walletData,
-        is_priority: false,
+        is_priority: Boolean(walletData.is_priority),
       });
-      setAccounts((prev) => [...prev, created]);
+      if (!isMountedRef.current) return;
+      dataSeqRef.current += 1;
+      setAccounts((prev) => {
+        const base = created.is_priority
+          ? prev.map((w) => ({ ...w, is_priority: false }))
+          : prev;
+        return [...base.filter((w) => w.id !== created.id), created];
+      });
       showToast('Dompet ditambahkan');
+
+      const latestWallets = await dbService.getWallets(user.uid);
+      if (isMountedRef.current) {
+        dataSeqRef.current += 1;
+        setAccounts(latestWallets);
+      }
     } catch (err: any) {
-      alert('Gagal menambah dompet: ' + (err.message || 'Error'));
+      const msg = err?.message || 'Gagal menambah dompet';
+      showToast(msg);
+      throw err;
     }
   };
 

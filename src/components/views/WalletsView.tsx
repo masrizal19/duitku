@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
-import { Account, Transaction, ViewPage } from '../../types';
+import React, { useState, useRef, useEffect } from 'react';
+import { Account, CreateWalletInput, Transaction, ViewPage } from '../../types';
 import { Icon } from '../Icon';
 import { rp, num, wIcon } from '../../utils/formatters';
-import { BANKS } from '../../utils/constants';
+import { BANKS, ATM_CARD_COLORS } from '../../utils/constants';
 
 interface WalletsViewProps {
   accounts: Account[];
@@ -10,12 +10,23 @@ interface WalletsViewProps {
   hideBalance: boolean;
   onToggleHide: () => void;
   onNavigate: (page: ViewPage) => void;
-  onAddWallet: (wallet: { name: string; type: 'Bank' | 'E-Wallet' | 'Tunai'; note: string; initial_balance: number }) => void;
+  onAddWallet: (wallet: CreateWalletInput) => Promise<void> | void;
   onSetPriority: (id: string) => void;
   onDeleteWallet: (id: string) => void;
   onTransfer: (fromId: string, toId: string, amount: number) => void;
   onQuickIncome: (walletId: string) => void;
 }
+
+const isLightHex = (hex?: string): boolean => {
+  if (!hex) return false;
+  const clean = hex.trim().replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.68;
+};
 
 export const WalletsView: React.FC<WalletsViewProps> = ({
   accounts,
@@ -29,7 +40,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
   onTransfer,
   onQuickIncome,
 }) => {
-  const [walletFilter, setWalletFilter] = useState<'Semua' | 'Bank' | 'E-Wallet' | 'Tunai'>('Semua');
+  const [walletFilter, setWalletFilter] = useState<'Semua' | 'Bank' | 'ATM' | 'E-Wallet' | 'Tunai'>('Semua');
   const [showAddModal, setShowAddModal] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [activeMenuWalletId, setActiveMenuWalletId] = useState<string | null>(null);
@@ -37,13 +48,27 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
   // Form states for Add Wallet
   const [selectedBankIdx, setSelectedBankIdx] = useState(0);
   const [customName, setCustomName] = useState('');
+  const [customNote, setCustomNote] = useState('');
+  const [cardLast4, setCardLast4] = useState('');
+  const [cardColor, setCardColor] = useState(ATM_CARD_COLORS[0].value);
+  const [isPriority, setIsPriority] = useState(false);
   const [initialBalanceStr, setInitialBalanceStr] = useState('');
+  const [addError, setAddError] = useState('');
+  const [isSavingWallet, setIsSavingWallet] = useState(false);
 
   // Form states for Transfer
   const [transferFromId, setTransferFromId] = useState(accounts[0]?.id || '');
   const [transferToId, setTransferToId] = useState(accounts[1]?.id || '');
   const [transferAmountStr, setTransferAmountStr] = useState('');
   const [transferError, setTransferError] = useState('');
+
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   React.useEffect(() => {
     if ((!transferFromId || !accounts.some((a) => a.id === transferFromId)) && accounts.length > 0) {
@@ -56,14 +81,17 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
     }
   }, [accounts, transferFromId, transferToId]);
 
+  const selectedBank = BANKS[selectedBankIdx] || BANKS[0];
+  const isCustomAtm = Boolean(selectedBank?.isCustomAtm || selectedBank?.type === 'ATM');
+
   // Perhitungan saldo tiap akun
   const getAccountBalance = (accId: string) => {
     const acc = accounts.find((a) => a.id === accId);
     if (!acc) return 0;
     const txSum = transactions
       .filter((t) => t.account_id === accId || t.wallet_id === accId)
-      .reduce((sum, t) => sum + (t.type === 'in' ? t.amount : -t.amount), 0);
-    return acc.initial_balance + txSum;
+      .reduce((sum, t) => sum + (t.type === 'in' ? Number(t.amount) || 0 : -(Number(t.amount) || 0)), 0);
+    return (Number(acc.initial_balance) || 0) + txSum;
   };
 
   const totalBalance = accounts.reduce((sum, a) => sum + getAccountBalance(a.id), 0);
@@ -78,29 +106,85 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
   const topWallet = sortedByBal[0];
   const topShare = totalBalance > 0 && topWallet ? Math.round((getAccountBalance(topWallet.id) / totalBalance) * 100) : 0;
 
+  const resetAddForm = () => {
+    setSelectedBankIdx(0);
+    setCustomName('');
+    setCustomNote('');
+    setCardLast4('');
+    setCardColor(ATM_CARD_COLORS[0].value);
+    setIsPriority(false);
+    setInitialBalanceStr('');
+    setAddError('');
+  };
+
+  const closeAddModal = () => {
+    if (isSavingWallet) return;
+    setShowAddModal(false);
+    resetAddForm();
+  };
+
   // Handlers
-  const handleSaveWallet = (e: React.FormEvent) => {
+  const handleSaveWallet = async (e: React.FormEvent) => {
     e.preventDefault();
-    const bankItem = BANKS[selectedBankIdx];
-    const name = customName.trim() || bankItem[0];
+    if (isSavingWallet) return;
+    setAddError('');
+
+    const trimmedName = customName.trim();
+    const trimmedNote = customNote.trim();
+    const cleanLast4 = cardLast4.replace(/\D/g, '').slice(0, 4);
+
+    if (isCustomAtm && !trimmedName) {
+      setAddError('Nama ATM atau bank wajib diisi.');
+      return;
+    }
+
+    if (isCustomAtm && cleanLast4.length > 0 && cleanLast4.length < 4) {
+      setAddError('4 digit terakhir kartu harus terdiri dari 4 angka.');
+      return;
+    }
+
+    const name = trimmedName || selectedBank.name;
     const initial_balance = num(initialBalanceStr);
-    const note =
-      bankItem[1] === 'Bank'
-        ? `•••• ${Math.floor(1000 + Math.random() * 9000)}`
-        : bankItem[1] === 'E-Wallet'
+    const defaultNote =
+      selectedBank.type === 'Bank'
+        ? selectedBank.provider_code === 'KROM'
+          ? 'Krom Bank'
+          : `•••• ${Math.floor(1000 + Math.random() * 9000)}`
+        : selectedBank.type === 'ATM'
+        ? cleanLast4
+          ? `•••• ${cleanLast4}`
+          : 'Kartu ATM'
+        : selectedBank.type === 'E-Wallet'
         ? 'Dompet digital'
         : 'Uang saku';
 
-    onAddWallet({
+    const payload: CreateWalletInput = {
       name,
-      type: bankItem[1],
-      note,
+      type: selectedBank.type,
+      provider_code: selectedBank.provider_code,
+      card_last4: isCustomAtm ? cleanLast4 || undefined : undefined,
+      card_color: isCustomAtm ? cardColor : undefined,
+      note: trimmedNote || defaultNote,
       initial_balance,
-    });
+      is_priority: isPriority,
+    };
 
-    setShowAddModal(false);
-    setCustomName('');
-    setInitialBalanceStr('');
+    setIsSavingWallet(true);
+    try {
+      await onAddWallet(payload);
+      if (isMountedRef.current) {
+        setShowAddModal(false);
+        resetAddForm();
+      }
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setAddError(err?.message || 'Gagal menyimpan dompet ke server.');
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsSavingWallet(false);
+      }
+    }
   };
 
   const handleExecuteTransfer = (e: React.FormEvent) => {
@@ -178,7 +262,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
       <div className="ch rv" style={{ margin: '26px 0 12px' }}>
         <h3>Daftar Rekening &amp; Dompet</h3>
         <div className="chips sc" id="wfc">
-          {(['Semua', 'Bank', 'E-Wallet', 'Tunai'] as const).map((filter) => {
+          {(['Semua', 'Bank', 'ATM', 'E-Wallet', 'Tunai'] as const).map((filter) => {
             const count =
               filter === 'Semua'
                 ? accounts.length
@@ -200,10 +284,30 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
       <div className="wgrid" id="wg">
         {filteredAccounts.map((w, i) => {
           const bal = getAccountBalance(w.id);
-          const cardClass = w.is_priority ? 'lm' : i % 2 ? 'c2' : 'c1';
+          const hasCustomColor = Boolean(w.card_color);
+          const customIsLight = isLightHex(w.card_color);
+          const cardClass = hasCustomColor
+            ? customIsLight
+              ? 'lm'
+              : 'c1'
+            : w.is_priority
+            ? 'lm'
+            : i % 2
+            ? 'c2'
+            : 'c1';
+          const customStyle = hasCustomColor
+            ? {
+                background: w.card_color,
+                color: customIsLight ? '#2e2150' : '#ffffff',
+              }
+            : undefined;
+          const cardSubtitle = [w.card_last4 ? `•••• ${w.card_last4}` : '', w.note || '']
+            .filter(Boolean)
+            .filter((part, idx, arr) => idx === 0 || (!arr[0].includes(part) && !part.includes(arr[0])))
+            .join(' · ');
 
           return (
-            <div key={w.id} className={`wc ${cardClass} rv`}>
+            <div key={w.id} className={`wc ${cardClass} rv`} style={customStyle}>
               <div className="wt">
                 <div className="wi">
                   <Icon name={wIcon(w.type)} />
@@ -213,7 +317,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                     <b>{w.name}</b>
                     <em className="bdg">{w.type}</em>
                   </div>
-                  <small>{w.note || ''}</small>
+                  <small>{cardSubtitle}</small>
                 </div>
                 {w.is_priority && <em className="pri">Prioritas</em>}
                 <button
@@ -295,7 +399,9 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 <button
                   className="btn neg2"
                   onClick={() => {
-                    const hasTx = transactions.some((t) => t.account_id === targetWallet.id);
+                    const hasTx = transactions.some(
+                      (t) => t.account_id === targetWallet.id || t.wallet_id === targetWallet.id
+                    );
                     if (hasTx) {
                       alert('Dompet masih punya riwayat transaksi');
                       return;
@@ -325,7 +431,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
 
       {/* MODAL TAMBAH DOMPET */}
       {showAddModal && (
-        <div className="md" onClick={() => setShowAddModal(false)}>
+        <div className="md" onClick={closeAddModal}>
           <div className="mb" onClick={(e) => e.stopPropagation()}>
             <h3>Tambah dompet</h3>
             <form onSubmit={handleSaveWallet} className="fm" style={{ gap: '14px' }}>
@@ -333,25 +439,168 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 Bank atau dompet
                 <select
                   value={selectedBankIdx}
-                  onChange={(e) => setSelectedBankIdx(Number(e.target.value))}
+                  onChange={(e) => {
+                    setSelectedBankIdx(Number(e.target.value));
+                    setAddError('');
+                  }}
+                  disabled={isSavingWallet}
                 >
-                  {BANKS.map(([bName, bType], idx) => (
-                    <option key={bName} value={idx}>
-                      {bName} ({bType})
+                  {BANKS.map((bank, idx) => (
+                    <option key={`${bank.provider_code}-${bank.name}`} value={idx}>
+                      {bank.name} ({bank.type})
                     </option>
                   ))}
                 </select>
               </label>
 
-              <label className="fld">
-                Nama tampilan (opsional)
-                <input
-                  maxLength={30}
-                  placeholder="Contoh: BNI gaji"
-                  value={customName}
-                  onChange={(e) => setCustomName(e.target.value)}
-                />
-              </label>
+              {isCustomAtm ? (
+                <>
+                  <label className="fld">
+                    Nama ATM / bank
+                    <input
+                      maxLength={30}
+                      placeholder="Contoh: ATM BCA Prioritas"
+                      value={customName}
+                      onChange={(e) => {
+                        setCustomName(e.target.value);
+                        if (addError) setAddError('');
+                      }}
+                      disabled={isSavingWallet}
+                      required
+                    />
+                  </label>
+
+                  <label className="fld">
+                    4 digit terakhir kartu (opsional)
+                    <input
+                      inputMode="numeric"
+                      maxLength={4}
+                      placeholder="Contoh: 4821"
+                      value={cardLast4}
+                      onChange={(e) => {
+                        setCardLast4(e.target.value.replace(/\D/g, '').slice(0, 4));
+                        if (addError) setAddError('');
+                      }}
+                      disabled={isSavingWallet}
+                    />
+                  </label>
+
+                  <div className="fld">
+                    <span>Warna kartu</span>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      {ATM_CARD_COLORS.map((preset) => {
+                        const active = cardColor.toLowerCase() === preset.value.toLowerCase();
+                        return (
+                          <button
+                            key={preset.value}
+                            type="button"
+                            title={preset.label}
+                            aria-label={`Warna kartu ${preset.label}`}
+                            aria-pressed={active}
+                            disabled={isSavingWallet}
+                            onClick={() => setCardColor(preset.value)}
+                            style={{
+                              width: '32px',
+                              height: '32px',
+                              borderRadius: '99px',
+                              background: preset.value,
+                              color: preset.lightText ? '#ffffff' : '#2e2150',
+                              display: 'grid',
+                              placeItems: 'center',
+                              border: active ? '2px solid var(--ink)' : '2px solid transparent',
+                              boxShadow: active ? '0 0 0 2px var(--lime)' : 'none',
+                              transition: 'transform 0.2s',
+                            }}
+                          >
+                            {active && <Icon name="check" />}
+                          </button>
+                        );
+                      })}
+
+                      <label
+                        title="Pilih warna kustom"
+                        style={{
+                          width: '32px',
+                          height: '32px',
+                          borderRadius: '99px',
+                          overflow: 'hidden',
+                          border: '2px solid var(--gh)',
+                          cursor: 'pointer',
+                          display: 'grid',
+                          placeItems: 'center',
+                          background: 'var(--gh)',
+                        }}
+                      >
+                        <input
+                          type="color"
+                          aria-label="Warna kartu kustom"
+                          value={cardColor}
+                          disabled={isSavingWallet}
+                          onChange={(e) => setCardColor(e.target.value)}
+                          style={{
+                            width: '44px',
+                            height: '44px',
+                            padding: 0,
+                            border: 0,
+                            background: 'transparent',
+                            cursor: 'pointer',
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <label className="fld">
+                    Catatan (opsional)
+                    <input
+                      maxLength={60}
+                      placeholder="Contoh: Kartu debit rekening gaji"
+                      value={customNote}
+                      onChange={(e) => setCustomNote(e.target.value)}
+                      disabled={isSavingWallet}
+                    />
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label className="fld">
+                    Nama tampilan (opsional)
+                    <input
+                      maxLength={30}
+                      placeholder={
+                        selectedBank.provider_code === 'KROM'
+                          ? 'Contoh: Krom Tabungan'
+                          : 'Contoh: BNI gaji'
+                      }
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                      disabled={isSavingWallet}
+                    />
+                  </label>
+
+                  <label className="fld">
+                    Catatan (opsional)
+                    <input
+                      maxLength={60}
+                      placeholder={
+                        selectedBank.type === 'Bank'
+                          ? 'Contoh: Rekening tabungan utama'
+                          : 'Contoh: Dompet harian'
+                      }
+                      value={customNote}
+                      onChange={(e) => setCustomNote(e.target.value)}
+                      disabled={isSavingWallet}
+                    />
+                  </label>
+                </>
+              )}
 
               <label className="fld">
                 Saldo awal
@@ -359,6 +608,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                   inputMode="numeric"
                   placeholder="Rp 0"
                   value={initialBalanceStr}
+                  disabled={isSavingWallet}
                   onChange={(e) => {
                     const n = num(e.target.value);
                     setInitialBalanceStr(n ? n.toLocaleString('id-ID') : '');
@@ -366,12 +616,41 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 />
               </label>
 
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  fontWeight: 700,
+                  color: 'var(--ink)',
+                  padding: '4px 2px',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={isPriority}
+                  disabled={isSavingWallet}
+                  onChange={(e) => setIsPriority(e.target.checked)}
+                  style={{ width: '18px', height: '18px', accentColor: 'var(--bar)' }}
+                />
+                Jadikan dompet prioritas
+              </label>
+
+              {addError && <p className="er">{addError}</p>}
+
               <div className="mact">
-                <button type="button" className="chip" onClick={() => setShowAddModal(false)}>
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={closeAddModal}
+                  disabled={isSavingWallet}
+                >
                   Batal
                 </button>
-                <button type="submit" className="btn lime">
-                  Simpan dompet
+                <button type="submit" className="btn lime" disabled={isSavingWallet}>
+                  {isSavingWallet ? 'Menyimpan...' : 'Simpan dompet'}
                 </button>
               </div>
             </form>

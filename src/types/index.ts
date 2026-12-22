@@ -1,6 +1,6 @@
 // DUITKU - Type Definitions for MySQL cPanel Database & API
 
-export type WalletType = 'Bank' | 'E-Wallet' | 'Tunai';
+export type WalletType = 'Bank' | 'E-Wallet' | 'Tunai' | 'ATM';
 export type TransactionType = 'in' | 'out';
 export type DebtType = 'utang' | 'piutang';
 
@@ -32,8 +32,22 @@ export interface Wallet {
   note: string;
   initial_balance: number;
   is_priority: boolean;
+  provider_code?: string;
+  card_last4?: string;
+  card_color?: string;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface CreateWalletInput {
+  name: string;
+  type: WalletType;
+  note: string;
+  initial_balance: number;
+  is_priority?: boolean;
+  provider_code?: string;
+  card_last4?: string;
+  card_color?: string;
 }
 
 // Alias Account ke Wallet untuk kompatibilitas fungsi

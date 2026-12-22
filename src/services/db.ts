@@ -13,6 +13,8 @@ import {
 } from '../lib/api';
 import {
   Wallet,
+  WalletType,
+  CreateWalletInput,
   Transaction,
   Category,
   Debt,
@@ -269,38 +271,124 @@ export const dbService = {
   },
 
   // 2. WALLETS (DOMPET & REKENING)
+  normalizeWallet(raw: unknown, fallback: Partial<Wallet> = {}): Wallet {
+    const obj =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, any>)
+        : {};
+    const inner =
+      obj.wallet && typeof obj.wallet === 'object'
+        ? (obj.wallet as Record<string, any>)
+        : obj.item && typeof obj.item === 'object'
+        ? (obj.item as Record<string, any>)
+        : obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+        ? (obj.data as Record<string, any>)
+        : obj;
+
+    const resolvedId = String(
+      inner.id ??
+        obj.id ??
+        inner.insertId ??
+        obj.insertId ??
+        fallback.id ??
+        `w-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    ).trim();
+
+    const rawType = String(inner.type ?? fallback.type ?? 'Bank').trim();
+    const validTypes: WalletType[] = ['Bank', 'E-Wallet', 'Tunai', 'ATM'];
+    const resolvedType: WalletType = validTypes.includes(rawType as WalletType)
+      ? (rawType as WalletType)
+      : rawType.toUpperCase() === 'ATM'
+      ? 'ATM'
+      : 'Bank';
+
+    const parsedBalance = Number(inner.initial_balance ?? fallback.initial_balance ?? 0);
+    const resolvedBalance = Number.isFinite(parsedBalance) ? parsedBalance : 0;
+
+    const rawProvider = inner.provider_code ?? fallback.provider_code;
+    const rawLast4 = inner.card_last4 ?? fallback.card_last4;
+    const rawColor = inner.card_color ?? fallback.card_color;
+
+    const cleanLast4 = rawLast4
+      ? String(rawLast4).replace(/\D/g, '').slice(-4) || undefined
+      : undefined;
+
+    return {
+      id: resolvedId,
+      user_id: String(inner.user_id ?? fallback.user_id ?? '').trim(),
+      name: String(inner.name ?? fallback.name ?? 'Dompet').trim() || 'Dompet',
+      type: resolvedType,
+      note: String(inner.note ?? fallback.note ?? '').trim(),
+      initial_balance: resolvedBalance,
+      is_priority: Boolean(inner.is_priority ?? fallback.is_priority ?? false),
+      provider_code: rawProvider ? String(rawProvider).trim() : undefined,
+      card_last4: cleanLast4,
+      card_color: rawColor ? String(rawColor).trim() : undefined,
+      created_at: inner.created_at ?? fallback.created_at,
+      updated_at: inner.updated_at ?? fallback.updated_at,
+    };
+  },
+
   async getWallets(uid: string): Promise<Wallet[]> {
     const user = await getVerifiedFirebaseSession(uid);
     const payload = await apiRequest<Wallet[] | { ok?: boolean; data?: Wallet[] }>('/wallets.php', {
       method: 'GET',
       expectedUid: user.uid,
     });
-    return unwrapApiArray<Wallet>(payload).map((w) => ({
-      ...w,
-      initial_balance: Number(w.initial_balance || 0),
-      is_priority: Boolean(w.is_priority),
-    }));
+    return unwrapApiArray<Wallet>(payload)
+      .filter((w) => w && typeof w === 'object')
+      .map((w) => this.normalizeWallet(w, { user_id: user.uid }));
   },
 
   async getAccounts(uid: string): Promise<Wallet[]> {
     return this.getWallets(uid);
   },
 
-  async createWallet(uid: string, wallet: Omit<Wallet, 'id' | 'user_id'>): Promise<Wallet> {
+  async createWallet(uid: string, wallet: CreateWalletInput): Promise<Wallet> {
     const user = await getVerifiedFirebaseSession(uid);
+    const safeName = String(wallet.name || '').trim();
+    if (!safeName) throw new Error('Nama dompet harus diisi');
+
+    const safeType: WalletType = wallet.type || 'Bank';
+    const parsedBalance = Number(wallet.initial_balance);
+    const validBalance = Number.isFinite(parsedBalance) && parsedBalance >= 0 ? parsedBalance : 0;
+    const safeProviderCode = wallet.provider_code ? String(wallet.provider_code).trim() : undefined;
+    const safeLast4 = wallet.card_last4
+      ? String(wallet.card_last4).replace(/\D/g, '').slice(-4) || undefined
+      : undefined;
+    const safeCardColor = wallet.card_color ? String(wallet.card_color).trim() : undefined;
+    const safeNote = String(wallet.note || '').trim();
+    const safePriority = Boolean(wallet.is_priority);
+
     const created = await apiRequest<Wallet>('/wallets.php', {
       method: 'POST',
       expectedUid: user.uid,
-      body: wallet,
+      body: {
+        name: safeName,
+        type: safeType,
+        provider_code: safeProviderCode || null,
+        card_last4: safeLast4 || null,
+        card_color: safeCardColor || null,
+        note: safeNote,
+        initial_balance: validBalance,
+        is_priority: safePriority,
+      },
     });
-    return {
-      ...created,
-      initial_balance: Number(created.initial_balance || 0),
-      is_priority: Boolean(created.is_priority),
-    };
+
+    return this.normalizeWallet(created, {
+      user_id: user.uid,
+      name: safeName,
+      type: safeType,
+      provider_code: safeProviderCode,
+      card_last4: safeLast4,
+      card_color: safeCardColor,
+      note: safeNote,
+      initial_balance: validBalance,
+      is_priority: safePriority,
+    });
   },
 
-  async createAccount(uid: string, account: Omit<Wallet, 'id' | 'user_id'>): Promise<Wallet> {
+  async createAccount(uid: string, account: CreateWalletInput): Promise<Wallet> {
     return this.createWallet(uid, account);
   },
 
