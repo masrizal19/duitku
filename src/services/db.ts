@@ -21,6 +21,9 @@ import {
   DebtType,
   UpdateDebtInput,
   DuplicateDebtOverrides,
+  BulkMoveDebtsOptions,
+  BulkScheduleDebtsOptions,
+  BulkDebtsResult,
   DebtPayment,
   Bill,
   Budget,
@@ -1007,6 +1010,132 @@ export const dbService = {
           : undefined,
       is_paid: false,
     });
+  },
+
+  async bulkMoveDebts(
+    uid: string,
+    ids: string[],
+    options: BulkMoveDebtsOptions = {}
+  ): Promise<BulkDebtsResult> {
+    const user = await getVerifiedFirebaseSession(uid);
+    const cleanIds = Array.from(
+      new Set((Array.isArray(ids) ? ids : []).map((id) => String(id ?? '').trim()).filter(Boolean))
+    );
+    if (cleanIds.length === 0) {
+      throw new Error('Pilih minimal satu catatan utang/piutang.');
+    }
+
+    const body: Record<string, unknown> = {
+      ids: cleanIds,
+      sync_due_date: options.sync_due_date ?? true,
+    };
+
+    if (options.target_month !== undefined && options.target_month !== '') {
+      const cleanTarget = normalizePeriodMonth(options.target_month);
+      if (!cleanTarget || !/^\d{4}-\d{2}$/.test(cleanTarget)) {
+        throw new Error('Bulan tujuan tidak valid.');
+      }
+      body.target_month = cleanTarget;
+    } else {
+      const shift = Number(options.shift_months ?? 1);
+      if (!Number.isFinite(shift) || shift === 0) {
+        throw new Error('Pergeseran bulan tidak valid.');
+      }
+      body.shift_months = Math.trunc(shift);
+    }
+
+    const raw = await apiRequest<Record<string, any>>('/debts.php?action=bulk_move', {
+      method: 'POST',
+      expectedUid: user.uid,
+      returnRaw: true,
+      body,
+    });
+
+    const candidateList = Array.isArray(raw?.debts)
+      ? raw.debts
+      : Array.isArray(raw?.moved)
+      ? raw.moved
+      : Array.isArray(raw?.items)
+      ? raw.items
+      : Array.isArray(raw?.data)
+      ? raw.data
+      : Array.isArray(raw)
+      ? raw
+      : [];
+
+    const normalizedDebts = candidateList
+      .filter((d: unknown) => d && typeof d === 'object')
+      .map((d: unknown) => this.normalizeDebt(d, { user_id: user.uid }));
+
+    const movedCountRaw = Number(raw?.moved_count ?? raw?.updated_count ?? raw?.count);
+    const movedCount = Number.isFinite(movedCountRaw)
+      ? movedCountRaw
+      : normalizedDebts.length > 0
+      ? normalizedDebts.length
+      : cleanIds.length;
+
+    return {
+      debts: normalizedDebts,
+      moved_count: movedCount,
+    };
+  },
+
+  async bulkScheduleDebts(
+    uid: string,
+    ids: string[],
+    options: BulkScheduleDebtsOptions
+  ): Promise<BulkDebtsResult> {
+    const user = await getVerifiedFirebaseSession(uid);
+    const cleanIds = Array.from(
+      new Set((Array.isArray(ids) ? ids : []).map((id) => String(id ?? '').trim()).filter(Boolean))
+    );
+    if (cleanIds.length === 0) {
+      throw new Error('Pilih minimal satu catatan utang/piutang.');
+    }
+
+    const cleanEndMonth = normalizePeriodMonth(options?.end_month);
+    if (!cleanEndMonth || !/^\d{4}-\d{2}$/.test(cleanEndMonth)) {
+      throw new Error('Bulan target penjadwalan tidak valid.');
+    }
+
+    const raw = await apiRequest<Record<string, any>>('/debts.php?action=bulk_schedule', {
+      method: 'POST',
+      expectedUid: user.uid,
+      returnRaw: true,
+      body: {
+        ids: cleanIds,
+        end_month: cleanEndMonth,
+        sync_due_date: options.sync_due_date ?? true,
+        skip_existing: options.skip_existing ?? true,
+      },
+    });
+
+    const candidateList = Array.isArray(raw?.debts)
+      ? raw.debts
+      : Array.isArray(raw?.created)
+      ? raw.created
+      : Array.isArray(raw?.items)
+      ? raw.items
+      : Array.isArray(raw?.data)
+      ? raw.data
+      : Array.isArray(raw)
+      ? raw
+      : [];
+
+    const normalizedDebts = candidateList
+      .filter((d: unknown) => d && typeof d === 'object')
+      .map((d: unknown) => this.normalizeDebt(d, { user_id: user.uid }));
+
+    const createdCountRaw = Number(raw?.created_count ?? raw?.count);
+    const skippedCountRaw = Number(raw?.skipped_count);
+
+    return {
+      debts: normalizedDebts,
+      created_count: Number.isFinite(createdCountRaw)
+        ? createdCountRaw
+        : normalizedDebts.length,
+      skipped_count: Number.isFinite(skippedCountRaw) ? skippedCountRaw : 0,
+    };
   },
 
   async deleteDebt(uid: string, debtId: string): Promise<void> {

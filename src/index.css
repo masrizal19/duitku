@@ -2550,6 +2550,38 @@ main {
   background: rgba(224, 97, 138, 0.14);
 }
 
+/* debt multi-select mode & bulk action bar */
+.chk.sel-mode {
+  grid-template-columns: 24px 22px minmax(0, 1fr) auto;
+  gap: 12px;
+}
+
+.chk.sel-selected {
+  background: var(--ct);
+  box-shadow: inset 0 0 0 2px var(--c4);
+}
+
+.debt-bulkbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: 24px;
+  background: var(--cd);
+  border: 1px solid var(--line);
+  box-shadow: var(--sh);
+  margin-bottom: 18px;
+}
+
+.debt-bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* bottom nav */
 .bn {
   display: none;
@@ -2733,6 +2765,22 @@ main {
     flex: 1;
     padding: 10px 14px;
     font-size: 13px;
+  }
+  .chk.sel-mode {
+    gap: 10px;
+    padding: 12px;
+  }
+  .debt-bulkbar {
+    padding: 12px;
+    border-radius: 20px;
+  }
+  .debt-bulk-actions {
+    width: 100%;
+  }
+  .debt-bulk-actions .chip,
+  .debt-bulk-actions .btn {
+    padding: 8px 12px;
+    font-size: 12.5px;
   }
   .seg button {
     padding: 9px 8px;

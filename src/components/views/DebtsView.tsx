@@ -7,7 +7,10 @@ import {
   DebtPayment,
   UpdateDebtInput,
   DuplicateDebtOverrides,
+  BulkMoveDebtsOptions,
+  BulkScheduleDebtsOptions,
 } from '../../types';
+import { DataSyncScope } from '../../lib/push';
 import { Icon } from '../Icon';
 import { MONTH_NAMES, FULL_MONTH_NAMES } from '../../utils/constants';
 import { rp, num, fmtDue } from '../../utils/formatters';
@@ -32,6 +35,14 @@ interface DebtsViewProps {
     debtId: string,
     overrides: DuplicateDebtOverrides
   ) => Promise<void> | void;
+  onBulkMoveDebts: (
+    ids: string[],
+    options: BulkMoveDebtsOptions
+  ) => Promise<void> | void;
+  onBulkScheduleDebts: (
+    ids: string[],
+    options: BulkScheduleDebtsOptions
+  ) => Promise<void> | void;
   onDeleteDebt: (debtId: string) => Promise<void> | void;
   onRecordPayment: (params: {
     debtId: string;
@@ -40,6 +51,10 @@ interface DebtsViewProps {
     note?: string;
   }) => Promise<void> | void;
   onRefreshWallets?: () => Promise<void>;
+  onRefresh?: (options?: {
+    silent?: boolean;
+    scopes?: DataSyncScope[];
+  }) => Promise<void> | void;
 }
 
 interface ActionMenuState {
@@ -107,6 +122,22 @@ function formatMonthFull(ym: string): string {
   return `${label} ${year}`;
 }
 
+function getMonthRangeInclusive(startYm: string, endYm: string): string[] {
+  if (!/^\d{4}-\d{2}$/.test(startYm) || !/^\d{4}-\d{2}$/.test(endYm)) return [];
+  if (startYm > endYm) return [];
+  const startYear = Number(startYm.slice(0, 4));
+  const startMonth = Number(startYm.slice(5, 7));
+  const endYear = Number(endYm.slice(0, 4));
+  const endMonth = Number(endYm.slice(5, 7));
+  const total = (endYear - startYear) * 12 + (endMonth - startMonth) + 1;
+  if (total <= 0 || total > 60) return [];
+  const months: string[] = [];
+  for (let i = 0; i < total; i += 1) {
+    months.push(addMonthsToYearMonth(startYm, i));
+  }
+  return months;
+}
+
 export const DebtsView: React.FC<DebtsViewProps> = ({
   debts,
   debtPayments,
@@ -116,9 +147,12 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
   onAddDebt,
   onUpdateDebt,
   onDuplicateDebt,
+  onBulkMoveDebts,
+  onBulkScheduleDebts,
   onDeleteDebt,
   onRecordPayment,
   onRefreshWallets,
+  onRefresh,
 }) => {
   const safeAccounts = useMemo(() => normalizeAndSortWallets(accounts), [accounts]);
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
@@ -171,6 +205,25 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
   const [paymentError, setPaymentError] = useState('');
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
   const [isRefreshingWallets, setIsRefreshingWallets] = useState(false);
+
+  // Multi-select mode & bulk move/schedule states
+  const [isSelectMode, setIsSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [isRunningBulkAction, setIsRunningBulkAction] = useState(false);
+  const [showBulkMoveModal, setShowBulkMoveModal] = useState(false);
+  const [bulkMoveMonth, setBulkMoveMonth] = useState(() =>
+    addMonthsToYearMonth(getCurrentYearMonth(), 1)
+  );
+  const [bulkMoveSyncDue, setBulkMoveSyncDue] = useState(true);
+  const [bulkMoveError, setBulkMoveError] = useState('');
+
+  const [showBulkScheduleModal, setShowBulkScheduleModal] = useState(false);
+  const [bulkScheduleEndMonth, setBulkScheduleEndMonth] = useState(
+    () => `${new Date().getFullYear() + 1}-12`
+  );
+  const [bulkScheduleSyncDue, setBulkScheduleSyncDue] = useState(true);
+  const [bulkScheduleSkipExisting, setBulkScheduleSkipExisting] = useState(true);
+  const [bulkScheduleError, setBulkScheduleError] = useState('');
 
   // Guard against double-clicks when toggling paid status
   const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({});
@@ -298,6 +351,223 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
     .reduce((s, d) => s + getRemainingAmount(d), 0);
 
   const netPosition = piutangTotal - utangTotal;
+
+  // Sinkronkan ID terpilih jika ada catatan yang terhapus
+  useEffect(() => {
+    const validIds = new Set(debts.map((d) => d.id));
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [debts]);
+
+  const currentYm = getCurrentYearMonth();
+  const nextYm = addMonthsToYearMonth(currentYm, 1);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedDebts = useMemo(
+    () => debts.filter((d) => selectedSet.has(d.id)),
+    [debts, selectedSet]
+  );
+  const selectedCount = selectedDebts.length;
+
+  const currentMonthSelectTargets = useMemo(() => {
+    if (selectedMonth !== 'all') {
+      return filteredDebts.map((d) => d.id);
+    }
+    const inCurrentMonth = filteredDebts.filter((d) => getDebtPeriodMonth(d) === currentYm);
+    return (inCurrentMonth.length > 0 ? inCurrentMonth : filteredDebts).map((d) => d.id);
+  }, [filteredDebts, selectedMonth, currentYm]);
+
+  const allCurrentMonthSelected =
+    currentMonthSelectTargets.length > 0 &&
+    currentMonthSelectTargets.every((id) => selectedSet.has(id));
+
+  const exitSelectMode = () => {
+    setIsSelectMode(false);
+    setSelectedIds([]);
+    setShowBulkMoveModal(false);
+    setShowBulkScheduleModal(false);
+    setBulkMoveError('');
+    setBulkScheduleError('');
+  };
+
+  const toggleSelectMode = () => {
+    if (isSelectMode) {
+      exitSelectMode();
+    } else {
+      setIsSelectMode(true);
+      setSelectedIds([]);
+    }
+  };
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllCurrentMonth = () => {
+    if (currentMonthSelectTargets.length === 0) return;
+    if (allCurrentMonthSelected) {
+      const targetSet = new Set(currentMonthSelectTargets);
+      setSelectedIds((prev) => prev.filter((id) => !targetSet.has(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...currentMonthSelectTargets])));
+    }
+  };
+
+  const getDefaultTargetMonthFromSelection = () => {
+    const months = selectedDebts
+      .map((d) => getDebtPeriodMonth(d))
+      .filter((m) => /^\d{4}-\d{2}$/.test(m))
+      .sort();
+    const base = months[months.length - 1] || currentYm;
+    return addMonthsToYearMonth(base, 1);
+  };
+
+  const openBulkMoveModal = () => {
+    if (selectedCount === 0) return;
+    setBulkMoveMonth(getDefaultTargetMonthFromSelection());
+    setBulkMoveSyncDue(true);
+    setBulkMoveError('');
+    setShowBulkMoveModal(true);
+  };
+
+  const openBulkScheduleModal = () => {
+    if (selectedCount === 0) return;
+    const months = selectedDebts
+      .map((d) => getDebtPeriodMonth(d))
+      .filter((m) => /^\d{4}-\d{2}$/.test(m))
+      .sort();
+    const latestBase = months[months.length - 1] || currentYm;
+    const baseYear = Number(latestBase.slice(0, 4));
+    const decThisYear = `${baseYear}-12`;
+    const defaultEnd =
+      latestBase < decThisYear ? decThisYear : `${baseYear + 1}-12`;
+    setBulkScheduleEndMonth(defaultEnd);
+    setBulkScheduleSyncDue(true);
+    setBulkScheduleSkipExisting(true);
+    setBulkScheduleError('');
+    setShowBulkScheduleModal(true);
+  };
+
+  const handleBulkMoveNextMonth = async () => {
+    if (selectedCount === 0 || isRunningBulkAction) return;
+    setIsRunningBulkAction(true);
+    try {
+      await onBulkMoveDebts(selectedIds, {
+        shift_months: 1,
+        sync_due_date: true,
+      });
+      void onRefresh?.({ silent: true, scopes: ['debts'] });
+      if (isMountedRef.current) {
+        exitSelectMode();
+      }
+    } catch {
+      // Toast error ditangani oleh App.tsx
+    } finally {
+      if (isMountedRef.current) {
+        setIsRunningBulkAction(false);
+      }
+    }
+  };
+
+  const handleConfirmBulkMove = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedCount === 0 || isRunningBulkAction) return;
+    if (!bulkMoveMonth || !/^\d{4}-\d{2}$/.test(bulkMoveMonth)) {
+      setBulkMoveError('Pilih bulan tujuan yang valid.');
+      return;
+    }
+    setBulkMoveError('');
+    setIsRunningBulkAction(true);
+    try {
+      await onBulkMoveDebts(selectedIds, {
+        target_month: bulkMoveMonth,
+        sync_due_date: bulkMoveSyncDue,
+      });
+      void onRefresh?.({ silent: true, scopes: ['debts'] });
+      if (isMountedRef.current) {
+        exitSelectMode();
+      }
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setBulkMoveError(err?.message || 'Gagal memindahkan catatan terpilih.');
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsRunningBulkAction(false);
+      }
+    }
+  };
+
+  const schedulePreviewStats = useMemo(() => {
+    if (selectedDebts.length === 0 || !/^\d{4}-\d{2}$/.test(bulkScheduleEndMonth)) {
+      return { totalCreations: 0, targetMonths: [] as string[], errorReason: '' };
+    }
+    const existingKeys = new Set(
+      debts.map(
+        (d) =>
+          `${d.type}|${(d.person || '').trim().toLowerCase()}|${(d.note || '').trim().toLowerCase()}|${getDebtPeriodMonth(d)}`
+      )
+    );
+    const monthSet = new Set<string>();
+    let totalCreations = 0;
+
+    for (const d of selectedDebts) {
+      const rawPeriod = getDebtPeriodMonth(d);
+      const startBase = /^\d{4}-\d{2}$/.test(rawPeriod) ? rawPeriod : currentYm;
+      const nextMonth = addMonthsToYearMonth(startBase, 1);
+      if (nextMonth > bulkScheduleEndMonth) continue;
+      const range = getMonthRangeInclusive(nextMonth, bulkScheduleEndMonth);
+      for (const ym of range) {
+        monthSet.add(ym);
+        const key = `${d.type}|${(d.person || '').trim().toLowerCase()}|${(d.note || '').trim().toLowerCase()}|${ym}`;
+        if (!bulkScheduleSkipExisting || !existingKeys.has(key)) {
+          totalCreations += 1;
+        }
+      }
+    }
+
+    const targetMonths = Array.from(monthSet).sort();
+    return { totalCreations, targetMonths, errorReason: '' };
+  }, [selectedDebts, debts, bulkScheduleEndMonth, bulkScheduleSkipExisting, currentYm]);
+
+  const handleConfirmBulkSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedCount === 0 || isRunningBulkAction) return;
+    if (!bulkScheduleEndMonth || !/^\d{4}-\d{2}$/.test(bulkScheduleEndMonth)) {
+      setBulkScheduleError('Pilih bulan akhir penjadwalan yang valid.');
+      return;
+    }
+    if (schedulePreviewStats.targetMonths.length === 0) {
+      setBulkScheduleError('Bulan target harus lebih besar dari bulan catatan terpilih.');
+      return;
+    }
+
+    setBulkScheduleError('');
+    setIsRunningBulkAction(true);
+    try {
+      await onBulkScheduleDebts(selectedIds, {
+        end_month: bulkScheduleEndMonth,
+        sync_due_date: bulkScheduleSyncDue,
+        skip_existing: bulkScheduleSkipExisting,
+      });
+      void onRefresh?.({ silent: true, scopes: ['debts'] });
+      if (isMountedRef.current) {
+        exitSelectMode();
+      }
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setBulkScheduleError(err?.message || 'Gagal menjadwalkan catatan terpilih.');
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsRunningBulkAction(false);
+      }
+    }
+  };
 
   const clearHoldGesture = () => {
     if (holdTimerRef.current !== null) {
@@ -733,6 +1003,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                 const isPartial = payments.length > 0 && !d.is_paid;
                 const isToggling = Boolean(togglingIds[d.id]);
                 const isHolding = holdingDebtId === d.id;
+                const isSelected = selectedSet.has(d.id);
                 const dueLabel = fmtDue(d.due_date);
                 const dueDisplay =
                   dueLabel === 'Tanpa jatuh tempo' ? dueLabel : `Jatuh tempo ${dueLabel}`;
@@ -740,11 +1011,14 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                 return (
                   <div
                     key={d.id}
-                    role="button"
+                    role={isSelectMode ? 'checkbox' : 'button'}
                     tabIndex={0}
-                    aria-pressed={d.is_paid}
+                    aria-checked={isSelectMode ? isSelected : undefined}
+                    aria-pressed={isSelectMode ? undefined : d.is_paid}
                     aria-busy={isToggling}
-                    className={`chk debt-card-gesture cursor-pointer ${d.is_paid ? 'd' : ''}`}
+                    className={`chk debt-card-gesture cursor-pointer ${d.is_paid ? 'd' : ''} ${
+                      isSelectMode ? 'sel-mode' : ''
+                    } ${isSelected ? 'sel-selected' : ''}`}
                     style={{
                       cursor: isToggling ? 'wait' : 'pointer',
                       opacity: isToggling ? 0.72 : undefined,
@@ -788,18 +1062,35 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                         suppressNextClickIdRef.current = null;
                         return;
                       }
+                      if (isSelectMode) {
+                        toggleSelectOne(d.id);
+                        return;
+                      }
                       void handleToggleChecklist(d.id);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === ' ' || e.key === 'Enter') {
                         e.preventDefault();
-                        void handleToggleChecklist(d.id);
+                        if (isSelectMode) {
+                          toggleSelectOne(d.id);
+                        } else {
+                          void handleToggleChecklist(d.id);
+                        }
                       } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
                         e.preventDefault();
                         openActionMenuForDebt(d, 'longpress');
                       }
                     }}
                   >
+                    {isSelectMode && (
+                      <span
+                        className={`tx-cb ${isSelected ? 'on' : ''}`}
+                        aria-hidden="true"
+                      >
+                        {isSelected && <Icon name="check" />}
+                      </span>
+                    )}
+
                     <span className="o" aria-hidden="true">
                       {d.is_paid && <Icon name="check" />}
                     </span>
@@ -820,7 +1111,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                       <span className="ca">{rp(d.amount)}</span>
-                      {!d.is_paid && (
+                      {!d.is_paid && !isSelectMode && (
                         <button
                           type="button"
                           className="btn ghost"
@@ -865,17 +1156,25 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
     );
   };
 
-  const currentYm = getCurrentYearMonth();
-  const nextYm = addMonthsToYearMonth(currentYm, 1);
-
   return (
-    <div>
+    <div className="w-full min-w-0">
       <div className="ph rv">
-        <div>
+        <div className="min-w-0">
           <h1>Utang-Piutang</h1>
           <p>Tandai yang sudah lunas, sisanya tetap terpantau</p>
         </div>
-        <div className="pr">
+        <div className="pr" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: '10px', width: 'auto' }}>
+          <button
+            type="button"
+            className={`chip ${isSelectMode ? 'on' : ''}`}
+            onClick={toggleSelectMode}
+            disabled={!isSelectMode && debts.length === 0}
+            style={!isSelectMode && debts.length === 0 ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+          >
+            <Icon name={isSelectMode ? 'close' : 'check'} />
+            {isSelectMode ? 'Selesai Pilih' : 'Pilih'}
+          </button>
+
           <button type="button" className="btn lime" onClick={handleOpenAddModal}>
             <Icon name="plus" />
             Catat baru
@@ -910,6 +1209,76 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
               </span>
             </button>
           ))}
+        </div>
+      )}
+
+      {/* MULTI-SELECT BULK ACTION BAR */}
+      {(isSelectMode || selectedCount > 0) && (
+        <div className="debt-bulkbar rv" role="region" aria-label="Aksi massal utang-piutang">
+          <div className="tx-bulk-left">
+            <button
+              type="button"
+              className="tx-select-all"
+              onClick={toggleSelectAllCurrentMonth}
+              aria-pressed={allCurrentMonthSelected}
+              disabled={currentMonthSelectTargets.length === 0 || isRunningBulkAction}
+            >
+              <span className={`tx-cb ${allCurrentMonthSelected ? 'on' : ''}`}>
+                {allCurrentMonthSelected && <Icon name="check" />}
+              </span>
+              Pilih Semua (bulan ini)
+            </button>
+            <span className="bdg lm" style={{ marginLeft: 0 }}>
+              {selectedCount} dipilih
+            </span>
+          </div>
+
+          <div className="debt-bulk-actions">
+            {selectedCount > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="btn lime"
+                  style={{ padding: '9px 14px', fontSize: '13px' }}
+                  onClick={() => void handleBulkMoveNextMonth()}
+                  disabled={isRunningBulkAction}
+                >
+                  <Icon name="cal" />
+                  {isRunningBulkAction ? 'Memproses...' : 'Ke Bulan Depan (+1 Bln)'}
+                </button>
+
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={openBulkMoveModal}
+                  disabled={isRunningBulkAction}
+                >
+                  <Icon name="cal" />
+                  Pindah ke Bulan...
+                </button>
+
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={openBulkScheduleModal}
+                  disabled={isRunningBulkAction}
+                >
+                  <Icon name="copy" />
+                  Jadwalkan s/d Bulan...
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              className="btn ghost"
+              style={{ padding: '9px 14px', fontSize: '13px' }}
+              onClick={exitSelectMode}
+              disabled={isRunningBulkAction}
+            >
+              Batal
+            </button>
+          </div>
         </div>
       )}
 
@@ -1490,6 +1859,230 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                 </button>
                 <button type="submit" className="btn lime" disabled={isSubmittingPayment}>
                   {isSubmittingPayment ? 'Memproses...' : 'Catat Transaksi Cicilan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL PINDAH MASSAL KE BULAN TERTENTU */}
+      {showBulkMoveModal && (
+        <div
+          className="md"
+          onClick={() => !isRunningBulkAction && setShowBulkMoveModal(false)}
+        >
+          <div
+            className="mb max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3>Pindah ke bulan tertentu</h3>
+            <p className="sub">
+              {selectedCount} catatan utang/piutang terpilih akan dipindahkan ke bulan tujuan.
+            </p>
+
+            <div className="chips">
+              {[0, 1, 2, 3].map((offset) => {
+                const ym = addMonthsToYearMonth(currentYm, offset);
+                return (
+                  <button
+                    key={ym}
+                    type="button"
+                    className={`chip ${bulkMoveMonth === ym ? 'on' : ''}`}
+                    onClick={() => setBulkMoveMonth(ym)}
+                    disabled={isRunningBulkAction}
+                  >
+                    {offset === 0 ? 'Bulan ini' : `+${offset} Bln`} ({formatMonthShort(ym)})
+                  </button>
+                );
+              })}
+            </div>
+
+            <form
+              onSubmit={handleConfirmBulkMove}
+              className="fm"
+              style={{ gap: '14px', marginTop: '4px' }}
+            >
+              <label className="fld">
+                Pilih bulan tujuan
+                <input
+                  type="month"
+                  value={bulkMoveMonth}
+                  onChange={(e) => setBulkMoveMonth(e.target.value)}
+                  disabled={isRunningBulkAction}
+                />
+              </label>
+
+              <button
+                type="button"
+                className="tx-select-all"
+                style={{ justifyContent: 'flex-start', padding: '4px 0' }}
+                onClick={() => setBulkMoveSyncDue((prev) => !prev)}
+                aria-pressed={bulkMoveSyncDue}
+                disabled={isRunningBulkAction}
+              >
+                <span className={`tx-cb ${bulkMoveSyncDue ? 'on' : ''}`}>
+                  {bulkMoveSyncDue && <Icon name="check" />}
+                </span>
+                Sesuaikan tanggal jatuh tempo ke bulan baru
+              </button>
+
+              {bulkMoveError && <p className="er">{bulkMoveError}</p>}
+
+              <div className="mact">
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={() => setShowBulkMoveModal(false)}
+                  disabled={isRunningBulkAction}
+                >
+                  Batal
+                </button>
+                <button type="submit" className="btn lime" disabled={isRunningBulkAction}>
+                  {isRunningBulkAction ? 'Memindahkan...' : 'Pindah Sekarang'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL JADWALKAN / SALIN BERURUTAN S/D BULAN TARGET */}
+      {showBulkScheduleModal && (
+        <div
+          className="md"
+          onClick={() => !isRunningBulkAction && setShowBulkScheduleModal(false)}
+        >
+          <div
+            className="mb max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3>Jadwalkan s/d bulan target</h3>
+            <p className="sub">
+              Salin berurutan tiap bulan untuk {selectedCount} catatan terpilih tanpa menghapus catatan asalnya.
+            </p>
+
+            <div className="chips">
+              {[
+                {
+                  label: '+3 Bln',
+                  ym: addMonthsToYearMonth(currentYm, 3),
+                },
+                {
+                  label: '+6 Bln',
+                  ym: addMonthsToYearMonth(currentYm, 6),
+                },
+                {
+                  label: `Des ${currentYm.slice(0, 4)}`,
+                  ym: `${currentYm.slice(0, 4)}-12`,
+                },
+                {
+                  label: `Des ${Number(currentYm.slice(0, 4)) + 1}`,
+                  ym: `${Number(currentYm.slice(0, 4)) + 1}-12`,
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className={`chip ${bulkScheduleEndMonth === preset.ym ? 'on' : ''}`}
+                  onClick={() => setBulkScheduleEndMonth(preset.ym)}
+                  disabled={isRunningBulkAction}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <form
+              onSubmit={handleConfirmBulkSchedule}
+              className="fm"
+              style={{ gap: '14px', marginTop: '4px' }}
+            >
+              <label className="fld">
+                Jadwalkan sampai bulan
+                <input
+                  type="month"
+                  value={bulkScheduleEndMonth}
+                  onChange={(e) => setBulkScheduleEndMonth(e.target.value)}
+                  disabled={isRunningBulkAction}
+                />
+              </label>
+
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '16px',
+                  background: 'var(--ct)',
+                  fontSize: '13px',
+                  display: 'grid',
+                  gap: '4px',
+                }}
+              >
+                {schedulePreviewStats.targetMonths.length > 0 ? (
+                  <>
+                    <strong style={{ color: 'var(--ink)' }}>
+                      {formatMonthShort(schedulePreviewStats.targetMonths[0])} –{' '}
+                      {formatMonthShort(
+                        schedulePreviewStats.targetMonths[schedulePreviewStats.targetMonths.length - 1]
+                      )}{' '}
+                      ({schedulePreviewStats.targetMonths.length} bulan)
+                    </strong>
+                    <span style={{ color: 'var(--mut)', fontWeight: 600 }}>
+                      Perkiraan {schedulePreviewStats.totalCreations} catatan baru akan dibuat
+                    </span>
+                  </>
+                ) : (
+                  <span style={{ color: 'var(--mut)', fontWeight: 600 }}>
+                    Pilih bulan target setelah bulan catatan terpilih.
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="tx-select-all"
+                style={{ justifyContent: 'flex-start', padding: '2px 0' }}
+                onClick={() => setBulkScheduleSyncDue((prev) => !prev)}
+                aria-pressed={bulkScheduleSyncDue}
+                disabled={isRunningBulkAction}
+              >
+                <span className={`tx-cb ${bulkScheduleSyncDue ? 'on' : ''}`}>
+                  {bulkScheduleSyncDue && <Icon name="check" />}
+                </span>
+                Sesuaikan tanggal jatuh tempo tiap bulan
+              </button>
+
+              <button
+                type="button"
+                className="tx-select-all"
+                style={{ justifyContent: 'flex-start', padding: '2px 0' }}
+                onClick={() => setBulkScheduleSkipExisting((prev) => !prev)}
+                aria-pressed={bulkScheduleSkipExisting}
+                disabled={isRunningBulkAction}
+              >
+                <span className={`tx-cb ${bulkScheduleSkipExisting ? 'on' : ''}`}>
+                  {bulkScheduleSkipExisting && <Icon name="check" />}
+                </span>
+                Lewati jika catatan sudah ada di bulan tujuan
+              </button>
+
+              {bulkScheduleError && <p className="er">{bulkScheduleError}</p>}
+
+              <div className="mact">
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={() => setShowBulkScheduleModal(false)}
+                  disabled={isRunningBulkAction}
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="btn lime"
+                  disabled={isRunningBulkAction || schedulePreviewStats.targetMonths.length === 0}
+                >
+                  {isRunningBulkAction ? 'Menjadwalkan...' : 'Jadwalkan Sekarang'}
                 </button>
               </div>
             </form>

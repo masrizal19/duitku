@@ -40,12 +40,47 @@ import {
   DebtType,
   UpdateDebtInput,
   DuplicateDebtOverrides,
+  BulkMoveDebtsOptions,
+  BulkScheduleDebtsOptions,
   DebtPayment,
   Bill,
   Profile,
   UserSettings,
   ViewPage,
 } from './types';
+
+function shiftYearMonth(ym: string, offset: number): string {
+  const clean = /^\d{4}-\d{2}/.test(ym) ? ym.slice(0, 7) : new Date().toISOString().slice(0, 7);
+  const year = Number(clean.slice(0, 4));
+  const monthIdx = Number(clean.slice(5, 7)) - 1;
+  const target = new Date(year, monthIdx + offset, 1);
+  return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function shiftDueDateToTargetMonth(dueDate: string, targetMonth: string): string {
+  if (!dueDate || !/^\d{4}-\d{2}-\d{2}/.test(dueDate) || !/^\d{4}-\d{2}$/.test(targetMonth)) {
+    return dueDate;
+  }
+  const year = Number(targetMonth.slice(0, 4));
+  const monthNum = Number(targetMonth.slice(5, 7));
+  const origDay = Number(dueDate.slice(8, 10));
+  const maxDays = new Date(year, monthNum, 0).getDate();
+  const safeDay = Math.min(Math.max(1, origDay), maxDays);
+  return `${targetMonth}-${String(safeDay).padStart(2, '0')}`;
+}
+
+function resolveDebtBaseMonth(debt: Debt): string {
+  if (debt.period_month && /^\d{4}-\d{2}/.test(debt.period_month)) {
+    return debt.period_month.slice(0, 7);
+  }
+  if (debt.due_date && /^\d{4}-\d{2}-\d{2}/.test(debt.due_date)) {
+    return debt.due_date.slice(0, 7);
+  }
+  if (debt.created_at && /^\d{4}-\d{2}/.test(debt.created_at)) {
+    return debt.created_at.slice(0, 7);
+  }
+  return new Date().toISOString().slice(0, 7);
+}
 
 export default function App() {
   const [user, setUser] = useState<AuthUserInfo | null>(null);
@@ -674,6 +709,133 @@ export default function App() {
     }
   };
 
+  // Handler: Pindah Massal Utang/Piutang (+1 bulan atau ke bulan tertentu)
+  const handleBulkMoveDebts = async (ids: string[], options: BulkMoveDebtsOptions) => {
+    if (!user || ids.length === 0) return;
+    const idSet = new Set(ids);
+    const previousDebts = debts;
+    const syncDue = options.sync_due_date ?? true;
+
+    syncSeqRef.current += 1;
+    setDebts((prev) =>
+      prev.map((d) => {
+        if (!idSet.has(d.id)) return d;
+        const baseMonth = resolveDebtBaseMonth(d);
+        const targetMonth =
+          options.target_month && /^\d{4}-\d{2}$/.test(options.target_month)
+            ? options.target_month
+            : shiftYearMonth(baseMonth, options.shift_months ?? 1);
+        const nextDue =
+          syncDue && d.due_date ? shiftDueDateToTargetMonth(d.due_date, targetMonth) : d.due_date;
+        return {
+          ...d,
+          period_month: targetMonth,
+          due_date: nextDue,
+        };
+      })
+    );
+
+    try {
+      const result = await dbService.bulkMoveDebts(user.uid, ids, options);
+      if (!isMountedRef.current) return;
+
+      if (result.debts.length > 0) {
+        const byId = new Map(result.debts.map((item) => [item.id, item]));
+        syncSeqRef.current += 1;
+        setDebts((prev) => prev.map((d) => byId.get(d.id) || d));
+      }
+
+      const count = result.moved_count ?? ids.length;
+      showToast(`${count} catatan dipindahkan`);
+      emitDataSync(['debts']);
+      void syncFinancialData(user.uid, { force: true, scopes: ['debts'] });
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setDebts(previousDebts);
+        showToast(err?.message || 'Gagal memindahkan catatan terpilih');
+      }
+      throw err;
+    }
+  };
+
+  // Handler: Jadwalkan / Salin Berurutan Massal s/d Bulan Target
+  const handleBulkScheduleDebts = async (ids: string[], options: BulkScheduleDebtsOptions) => {
+    if (!user || ids.length === 0) return;
+    const idSet = new Set(ids);
+    const previousDebts = debts;
+    const syncDue = options.sync_due_date ?? true;
+    const skipExisting = options.skip_existing ?? true;
+
+    const existingKeys = new Set(
+      previousDebts.map(
+        (d) =>
+          `${d.type}|${(d.person || '').trim().toLowerCase()}|${(d.note || '').trim().toLowerCase()}|${resolveDebtBaseMonth(d)}`
+      )
+    );
+
+    const optimisticCreated: Debt[] = [];
+    const endMonth = options.end_month;
+    const sourceDebts = previousDebts.filter((d) => idSet.has(d.id));
+
+    for (const src of sourceDebts) {
+      let cursor = shiftYearMonth(resolveDebtBaseMonth(src), 1);
+      let guard = 0;
+      while (cursor <= endMonth && guard < 60) {
+        const key = `${src.type}|${(src.person || '').trim().toLowerCase()}|${(src.note || '').trim().toLowerCase()}|${cursor}`;
+        if (!skipExisting || !existingKeys.has(key)) {
+          existingKeys.add(key);
+          optimisticCreated.push({
+            ...src,
+            id: `opt-sched-${src.id}-${cursor}-${guard}`,
+            period_month: cursor,
+            due_date:
+              syncDue && src.due_date
+                ? shiftDueDateToTargetMonth(src.due_date, cursor)
+                : src.due_date,
+            is_paid: false,
+          });
+        }
+        cursor = shiftYearMonth(cursor, 1);
+        guard += 1;
+      }
+    }
+
+    if (optimisticCreated.length > 0) {
+      syncSeqRef.current += 1;
+      setDebts((prev) => [...optimisticCreated, ...prev]);
+    }
+
+    try {
+      const result = await dbService.bulkScheduleDebts(user.uid, ids, options);
+      if (!isMountedRef.current) return;
+
+      if (result.debts.length > 0) {
+        syncSeqRef.current += 1;
+        setDebts((prev) => {
+          const withoutOptimistic = prev.filter((d) => !d.id.startsWith('opt-sched-'));
+          const existingIds = new Set(withoutOptimistic.map((d) => d.id));
+          const fresh = result.debts.filter((d) => d.id && !existingIds.has(d.id));
+          return [...fresh, ...withoutOptimistic];
+        });
+      }
+
+      const createdCount = result.created_count ?? optimisticCreated.length;
+      showToast(
+        createdCount > 0
+          ? `${createdCount} jadwal catatan dibuat`
+          : 'Tidak ada jadwal baru yang perlu ditambahkan'
+      );
+      emitDataSync(['debts']);
+      await syncFinancialData(user.uid, { force: true, scopes: ['debts'] });
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setDebts(previousDebts);
+        showToast(err?.message || 'Gagal menjadwalkan catatan terpilih');
+      }
+      throw err;
+    }
+  };
+
   // Handler: Hapus Utang/Piutang (Optimistic update + rollback)
   const handleDeleteDebt = async (debtId: string) => {
     if (!user) return;
@@ -1117,9 +1279,12 @@ export default function App() {
               onAddDebt={handleAddDebt}
               onUpdateDebt={handleUpdateDebt}
               onDuplicateDebt={handleDuplicateDebt}
+              onBulkMoveDebts={handleBulkMoveDebts}
+              onBulkScheduleDebts={handleBulkScheduleDebts}
               onDeleteDebt={handleDeleteDebt}
               onRecordPayment={handleRecordPayment}
               onRefreshWallets={refreshWalletsOnly}
+              onRefresh={handleRefresh}
             />
           )}
 

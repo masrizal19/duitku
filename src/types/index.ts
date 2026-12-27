@@ -112,6 +112,25 @@ export interface DuplicateDebtOverrides {
   period_month?: string | null;
 }
 
+export interface BulkMoveDebtsOptions {
+  target_month?: string;
+  shift_months?: number;
+  sync_due_date?: boolean;
+}
+
+export interface BulkScheduleDebtsOptions {
+  end_month: string;
+  sync_due_date?: boolean;
+  skip_existing?: boolean;
+}
+
+export interface BulkDebtsResult {
+  debts: Debt[];
+  moved_count?: number;
+  created_count?: number;
+  skipped_count?: number;
+}
+
 export interface DebtPayment {
   id: string;
   user_id?: string;
