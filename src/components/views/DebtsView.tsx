@@ -12,6 +12,7 @@ import {
 } from '../../types';
 import { DataSyncScope } from '../../lib/push';
 import { Icon } from '../Icon';
+import { MonthFilterStrip } from '../MonthFilterStrip';
 import { MONTH_NAMES, FULL_MONTH_NAMES } from '../../utils/constants';
 import { rp, num, fmtDue } from '../../utils/formatters';
 import { getWalletDisplayBalance, normalizeAndSortWallets } from '../../utils/walletBalance';
@@ -1182,35 +1183,14 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
         </div>
       </div>
 
-      {/* MONTH FILTER CHIPS */}
-      {monthSummaries.length > 0 && (
-        <div className="chips sc rv mb-4" role="tablist" aria-label="Filter bulan utang-piutang">
-          <button
-            type="button"
-            className={`chip ${selectedMonth === 'all' ? 'on' : ''}`}
-            onClick={() => setSelectedMonth('all')}
-          >
-            <span>Semua Bulan</span>
-            <span className="n" style={{ fontVariantNumeric: 'tabular-nums' }}>
-              {rp(allRemainingTotal)}
-            </span>
-          </button>
-
-          {monthSummaries.map((m) => (
-            <button
-              key={m.month}
-              type="button"
-              className={`chip ${selectedMonth === m.month ? 'on' : ''}`}
-              onClick={() => setSelectedMonth(m.month)}
-            >
-              <span>{formatMonthShort(m.month)}</span>
-              <span className="n" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                {m.remainingTotal > 0 ? rp(m.remainingTotal) : 'Lunas'}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
+      {/* MONTH FILTER STRIP */}
+      <MonthFilterStrip
+        monthSummaries={monthSummaries}
+        selectedMonth={selectedMonth}
+        allRemainingTotal={allRemainingTotal}
+        onSelectMonth={setSelectedMonth}
+        formatMonthLabel={formatMonthShort}
+      />
 
       {/* MULTI-SELECT BULK ACTION BAR */}
       {(isSelectMode || selectedCount > 0) && (

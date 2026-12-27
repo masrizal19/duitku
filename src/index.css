@@ -541,6 +541,44 @@ main {
   scroll-snap-align: start;
 }
 
+/* month filter strip soft edge fade & desktop nav arrows */
+.month-strip-fade-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 100%);
+}
+
+.month-strip-fade-right {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+}
+
+.month-strip-fade-both {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+}
+
+.month-strip-arrow {
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  background: var(--cd);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: var(--sh);
+  transition: transform 0.2s var(--sp), opacity 0.2s, background 0.2s;
+}
+
+.month-strip-arrow:hover:not(:disabled) {
+  background: var(--ct);
+  transform: translateY(-1px);
+}
+
+.month-strip-arrow:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
 .seg {
   position: relative;
   display: grid;
