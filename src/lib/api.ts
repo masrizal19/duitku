@@ -1,5 +1,5 @@
 import { User } from 'firebase/auth';
-import { auth, getSafeUserIdToken, safeGetIdToken } from './firebase';
+import { auth } from './firebase';
 
 const DEFAULT_API_BASE_URL = 'https://api-duitku.mkverse.my.id/api';
 
@@ -20,7 +20,7 @@ export const isApiConfigured = hasValidApiUrl;
 
 export const apiConfigError: string | null = isApiConfigured
   ? null
-  : 'Konfigurasi alamat layanan backend belum valid.';
+  : 'Konfigurasi VITE_API_BASE_URL tidak valid. Pastikan mengarah ke endpoint API backend (misal https://api-duitku.mkverse.my.id/api).';
 
 export function getStoredApiToken(): string | null {
   if (typeof window === 'undefined') return null;
@@ -128,14 +128,8 @@ async function resolveBearerToken(options: {
       if (!options.preferFirebaseToken && storedToken) {
         return { token: storedToken, usedStoredToken: true };
       }
-      const idToken = await getSafeUserIdToken(user, false);
-      if (idToken) {
-        return { token: idToken, usedStoredToken: false };
-      }
-      if (storedToken) {
-        return { token: storedToken, usedStoredToken: true };
-      }
-      throw new Error('Token sesi sedang tidak tersedia saat offline. Coba lagi saat koneksi kembali.');
+      const idToken = await user.getIdToken();
+      return { token: idToken, usedStoredToken: false };
     }
 
     if (storedToken) {
@@ -146,11 +140,11 @@ async function resolveBearerToken(options: {
   }
 
   if (options.preferFirebaseToken && auth?.currentUser) {
-    const idToken = await getSafeUserIdToken(auth.currentUser, false);
-    if (idToken) {
-      return { token: idToken, usedStoredToken: false };
+    try {
+      return { token: await auth.currentUser.getIdToken(), usedStoredToken: false };
+    } catch {
+      return { token: storedToken, usedStoredToken: Boolean(storedToken) };
     }
-    return { token: storedToken, usedStoredToken: Boolean(storedToken) };
   }
 
   if (storedToken) {
@@ -158,8 +152,11 @@ async function resolveBearerToken(options: {
   }
 
   if (auth?.currentUser) {
-    const idToken = await getSafeUserIdToken(auth.currentUser, false);
-    return { token: idToken, usedStoredToken: false };
+    try {
+      return { token: await auth.currentUser.getIdToken(), usedStoredToken: false };
+    } catch {
+      return { token: null, usedStoredToken: false };
+    }
   }
 
   return { token: null, usedStoredToken: false };
@@ -170,7 +167,7 @@ export async function apiRequest<T>(
   options: ApiRequestOptions = {}
 ): Promise<T> {
   if (!isApiConfigured) {
-    throw new Error(apiConfigError || 'Layanan backend belum dikonfigurasi.');
+    throw new Error(apiConfigError || 'API backend belum dikonfigurasi.');
   }
 
   const {
@@ -218,14 +215,16 @@ export async function apiRequest<T>(
   // Jika duitku_api_token di sessionStorage kedaluwarsa, bersihkan dan coba ulang sekali dengan Firebase ID Token segar
   if (response.status === 401 && resolved.usedStoredToken && auth?.currentUser) {
     clearStoredApiToken();
-    const freshToken = await safeGetIdToken(true);
-    if (freshToken) {
+    try {
+      const freshToken = await auth.currentUser.getIdToken(true);
       headers.set('Authorization', `Bearer ${freshToken}`);
       response = await fetch(url, {
         ...rest,
         headers,
         body: serializedBody,
       });
+    } catch {
+      // Lanjutkan ke penanganan error standar di bawah
     }
   }
 
@@ -236,9 +235,9 @@ export async function apiRequest<T>(
       parsed = JSON.parse(rawText);
     } catch {
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: Respons server tidak valid.`);
+        throw new Error(`HTTP ${response.status}: Respons server API tidak valid.`);
       }
-      throw new Error('Respons server bukan JSON yang valid.');
+      throw new Error('Respons server API bukan JSON yang valid.');
     }
   }
 
@@ -251,7 +250,7 @@ export async function apiRequest<T>(
     const errMsg =
       envelope?.message ||
       envelope?.error ||
-      `Permintaan gagal (${response.status} ${response.statusText})`;
+      `Permintaan API gagal (${response.status} ${response.statusText})`;
     const apiErr = new Error(errMsg) as Error & { status?: number };
     apiErr.status = response.status;
     throw apiErr;
@@ -272,7 +271,7 @@ export async function testApiConnection(): Promise<{ ok: boolean; message: strin
   if (!isApiConfigured) {
     return {
       ok: false,
-      message: apiConfigError || 'Alamat layanan backend belum dikonfigurasi.',
+      message: apiConfigError || 'VITE_API_BASE_URL belum dikonfigurasi.',
     };
   }
 
@@ -285,9 +284,11 @@ export async function testApiConnection(): Promise<{ ok: boolean; message: strin
     if (storedToken) {
       headers.Authorization = `Bearer ${storedToken}`;
     } else if (auth?.currentUser) {
-      const token = await safeGetIdToken(false);
-      if (token) {
+      try {
+        const token = await auth.currentUser.getIdToken();
         headers.Authorization = `Bearer ${token}`;
+      } catch {
+        // Endpoint /health.php tetap bisa diakses tanpa token
       }
     }
 
@@ -306,18 +307,22 @@ export async function testApiConnection(): Promise<{ ok: boolean; message: strin
     if (!res.ok || data?.ok === false || data?.database === 'error' || data?.status === 'error') {
       return {
         ok: false,
-        message: data?.message || `Layanan mengembalikan status HTTP ${res.status}.`,
+        message:
+          data?.message ||
+          `Endpoint /health.php mengembalikan status HTTP ${res.status}.`,
       };
     }
 
     return {
       ok: true,
-      message: data?.message || 'Layanan terhubung.',
+      message:
+        data?.message ||
+        'cPanel MySQL API terhubung (mkversem_database-duitku)',
     };
   } catch (err: any) {
     return {
       ok: false,
-      message: err?.message || 'Tidak dapat menjangkau layanan saat ini.',
+      message: err?.message || 'Tidak dapat menjangkau server cPanel MySQL API (/health.php).',
     };
   }
 }

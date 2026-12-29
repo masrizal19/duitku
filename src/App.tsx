@@ -22,13 +22,6 @@ import { PAGES } from './utils/constants';
 import { ini } from './utils/formatters';
 import { normalizeAndSortWallets } from './utils/walletBalance';
 import { authService, AuthUserInfo, isPasswordRecoveryUrl } from './services/auth';
-import {
-  buildFallbackProfile,
-  loadFinancialSnapshotWithFallback,
-  readCachedSnapshot,
-  syncProfileWithFallback,
-  writeCachedSnapshot,
-} from './services/authSyncClient';
 import { dbService } from './services/db';
 import {
   initPushAndSync,
@@ -94,8 +87,6 @@ export default function App() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [authLoadError, setAuthLoadError] = useState<string | null>(null);
-  const [syncWarning, setSyncWarning] = useState<string | null>(null);
-  const [retryingSync, setRetryingSync] = useState<boolean>(false);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() => isPasswordRecoveryUrl());
 
   // App data states
@@ -175,69 +166,47 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
-  const loadAuthenticatedUserData = useCallback(
-    async (authUser: AuthUserInfo, options?: { silent?: boolean }) => {
-      const seq = ++syncSeqRef.current;
-      const cachedSnapshot = readCachedSnapshot(authUser.uid);
+  const loadAuthenticatedUserData = async (authUser: AuthUserInfo) => {
+    const seq = ++syncSeqRef.current;
+    setLoading(true);
+    setAuthLoadError(null);
+    try {
+      const prof = await dbService.initUserProfile(
+        authUser.uid,
+        authUser.email,
+        authUser.displayName,
+        authUser.photoURL
+      );
+      if (!isMountedRef.current || seq !== syncSeqRef.current) return;
+      setProfile(prof);
 
-      setProfile((prev) => prev ?? buildFallbackProfile(authUser));
-      if (cachedSnapshot) {
-        setAccounts((prev) => (prev.length > 0 ? prev : cachedSnapshot.accounts));
-        setCategories((prev) => (prev.length > 0 ? prev : cachedSnapshot.categories));
-        setTransactions((prev) => (prev.length > 0 ? prev : cachedSnapshot.transactions));
-        setDebts((prev) => (prev.length > 0 ? prev : cachedSnapshot.debts));
-        setDebtPayments((prev) => (prev.length > 0 ? prev : cachedSnapshot.debtPayments));
-        setBills((prev) => (prev.length > 0 ? prev : cachedSnapshot.bills));
+      const [accs, cats, txs, dbts, dpmts, blls] = await Promise.all([
+        dbService.getAccounts(authUser.uid),
+        dbService.getCategories(authUser.uid),
+        dbService.getTransactions(authUser.uid),
+        dbService.getDebts(authUser.uid),
+        dbService.getDebtPayments(authUser.uid),
+        dbService.getBills(authUser.uid),
+      ]);
+
+      if (!isMountedRef.current || seq !== syncSeqRef.current) return;
+      setAccounts(normalizeAndSortWallets(Array.isArray(accs) ? accs : []));
+      setCategories(Array.isArray(cats) ? cats : []);
+      setTransactions(Array.isArray(txs) ? txs : []);
+      setDebts(Array.isArray(dbts) ? dbts : []);
+      setDebtPayments(Array.isArray(dpmts) ? dpmts : []);
+      setBills(Array.isArray(blls) ? blls : []);
+    } catch (err: any) {
+      if (!isMountedRef.current || seq !== syncSeqRef.current) return;
+      setAuthLoadError(
+        err?.message || 'Gagal memuat data akun. Silakan coba lagi.'
+      );
+    } finally {
+      if (isMountedRef.current && seq === syncSeqRef.current) {
+        setLoading(false);
       }
-
-      if (!options?.silent && !cachedSnapshot) {
-        setLoading(true);
-      }
-      setAuthLoadError(null);
-
-      try {
-        const profileResult = await syncProfileWithFallback(authUser);
-        if (!isMountedRef.current || seq !== syncSeqRef.current) return;
-        setProfile(profileResult.profile);
-
-        const snapshotResult = await loadFinancialSnapshotWithFallback(authUser.uid);
-        if (!isMountedRef.current || seq !== syncSeqRef.current) return;
-
-        setAccounts(snapshotResult.accounts);
-        setCategories(snapshotResult.categories);
-        setTransactions(snapshotResult.transactions);
-        setDebts(snapshotResult.debts);
-        setDebtPayments(snapshotResult.debtPayments);
-        setBills(snapshotResult.bills);
-
-        if (!profileResult.synced || !snapshotResult.synced) {
-          setSyncWarning(
-            'Sinkronisasi akun tertunda sementara. Anda tetap dapat melanjutkan dan mencoba sinkronisasi ulang.'
-          );
-        } else {
-          setSyncWarning(null);
-        }
-      } catch {
-        if (!isMountedRef.current || seq !== syncSeqRef.current) return;
-        setProfile((prev) => prev ?? buildFallbackProfile(authUser));
-        setSyncWarning(
-          'Sinkronisasi akun tertunda sementara. Anda tetap dapat melanjutkan dan mencoba sinkronisasi ulang.'
-        );
-      } finally {
-        if (isMountedRef.current && seq === syncSeqRef.current) {
-          setLoading(false);
-          setRetryingSync(false);
-        }
-      }
-    },
-    []
-  );
-
-  const handleRetryAccountSync = useCallback(async () => {
-    if (!user || retryingSync) return;
-    setRetryingSync(true);
-    await loadAuthenticatedUserData(user, { silent: true });
-  }, [user, retryingSync, loadAuthenticatedUserData]);
+    }
+  };
 
   const syncFinancialData = useCallback(
     async (uid: string, options?: { force?: boolean; scopes?: DataSyncScope[] }) => {
@@ -267,39 +236,12 @@ export default function App() {
         ]);
 
         if (!isMountedRef.current || seq !== syncSeqRef.current) return;
-        const normalizedAccounts = accs !== null ? normalizeAndSortWallets(Array.isArray(accs) ? accs : []) : null;
-        const normalizedCategories = cats !== null ? (Array.isArray(cats) ? cats : []) : null;
-        const normalizedTransactions = txs !== null ? (Array.isArray(txs) ? txs : []) : null;
-        const normalizedDebts = dbts !== null ? (Array.isArray(dbts) ? dbts : []) : null;
-        const normalizedDebtPayments = dpmts !== null ? (Array.isArray(dpmts) ? dpmts : []) : null;
-        const normalizedBills = blls !== null ? (Array.isArray(blls) ? blls : []) : null;
-
-        if (normalizedAccounts !== null) setAccounts(normalizedAccounts);
-        if (normalizedCategories !== null) setCategories(normalizedCategories);
-        if (normalizedTransactions !== null) setTransactions(normalizedTransactions);
-        if (normalizedDebts !== null) setDebts(normalizedDebts);
-        if (normalizedDebtPayments !== null) setDebtPayments(normalizedDebtPayments);
-        if (normalizedBills !== null) setBills(normalizedBills);
-
-        if (
-          isAll &&
-          normalizedAccounts !== null &&
-          normalizedCategories !== null &&
-          normalizedTransactions !== null &&
-          normalizedDebts !== null &&
-          normalizedDebtPayments !== null &&
-          normalizedBills !== null
-        ) {
-          writeCachedSnapshot(uid, {
-            accounts: normalizedAccounts,
-            categories: normalizedCategories,
-            transactions: normalizedTransactions,
-            debts: normalizedDebts,
-            debtPayments: normalizedDebtPayments,
-            bills: normalizedBills,
-          });
-          setSyncWarning(null);
-        }
+        if (accs !== null) setAccounts(normalizeAndSortWallets(Array.isArray(accs) ? accs : []));
+        if (cats !== null) setCategories(Array.isArray(cats) ? cats : []);
+        if (txs !== null) setTransactions(Array.isArray(txs) ? txs : []);
+        if (dbts !== null) setDebts(Array.isArray(dbts) ? dbts : []);
+        if (dpmts !== null) setDebtPayments(Array.isArray(dpmts) ? dpmts : []);
+        if (blls !== null) setBills(Array.isArray(blls) ? blls : []);
       } catch {
         // Silent background sync: pertahankan state terakhir jika sedang offline/transient
       } finally {
@@ -331,7 +273,7 @@ export default function App() {
     }
   }, [user]);
 
-  // 3. Auth Listener & Initial Data Load (Firebase Auth + fallback non-blocking)
+  // 3. Auth Listener & Initial Data Load (Firebase Auth + REST API MySQL)
   useEffect(() => {
     let active = true;
     const unsubscribe = authService.onAuthStateChange(
@@ -344,8 +286,6 @@ export default function App() {
         } else {
           setProfile(null);
           setAuthLoadError(null);
-          setSyncWarning(null);
-          setRetryingSync(false);
           setAccounts([]);
           setCategories([]);
           setTransactions([]);
@@ -360,7 +300,6 @@ export default function App() {
         setIsPasswordRecovery(true);
         setUser(null);
         setProfile(null);
-        setSyncWarning(null);
         setLoading(false);
       }
     );
@@ -369,26 +308,7 @@ export default function App() {
       active = false;
       unsubscribe();
     };
-  }, [loadAuthenticatedUserData]);
-
-  // Background retry otomatis saat sinkronisasi akun tertunda
-  useEffect(() => {
-    if (!user || !syncWarning || isPasswordRecovery) return;
-
-    const triggerRetry = () => {
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        void loadAuthenticatedUserData(user, { silent: true });
-      }
-    };
-
-    window.addEventListener('online', triggerRetry);
-    const timer = window.setInterval(triggerRetry, 20000);
-
-    return () => {
-      window.removeEventListener('online', triggerRetry);
-      window.clearInterval(timer);
-    };
-  }, [user, syncWarning, isPasswordRecovery, loadAuthenticatedUserData]);
+  }, []);
 
   // 4. Push Notifications (FCM + Local) & Coordinated Realtime Sync lintas web/APK
   useEffect(() => {
@@ -1285,49 +1205,6 @@ export default function App() {
             {profile?.avatar ? '' : initials}
           </div>
         </div>
-
-        {syncWarning && (
-          <div
-            role="status"
-            style={{
-              marginBottom: '14px',
-              padding: '12px 14px',
-              borderRadius: '18px',
-              background: 'var(--card, #ffffff)',
-              border: '1px solid rgba(114, 92, 173, 0.2)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '12px',
-              flexWrap: 'wrap',
-            }}
-          >
-            <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--ink)' }}>
-              {syncWarning}
-            </span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-              <button
-                type="button"
-                className="btn lime"
-                style={{ padding: '8px 14px', fontSize: '12px' }}
-                onClick={handleRetryAccountSync}
-                disabled={retryingSync}
-              >
-                <Icon name="history" />
-                {retryingSync ? 'Mencoba...' : 'Coba Lagi'}
-              </button>
-              <button
-                type="button"
-                className="chip"
-                style={{ padding: '8px 12px', fontSize: '12px' }}
-                onClick={handleLogout}
-              >
-                <Icon name="out" />
-                Keluar
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* ACTIVE VIEW */}
         <section id="view" className="enter">

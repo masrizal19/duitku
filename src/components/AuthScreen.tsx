@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { authService } from '../services/auth';
-import { mapFirebaseAuthError } from '../services/authSyncClient';
-import { isFirebaseConfigured, firebaseConfigError } from '../firebase';
+import { isFirebaseConfigured, firebaseConfigError } from '../lib/firebase';
+import { isApiConfigured, apiConfigError } from '../lib/api';
 import { Icon } from './Icon';
 
 interface AuthScreenProps {
@@ -19,10 +19,86 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const isAppConfigured = isFirebaseConfigured;
-  const configErrorMessage = !isFirebaseConfigured ? firebaseConfigError : null;
+  const isAppConfigured = isFirebaseConfigured && isApiConfigured;
+  const configErrorMessage = !isFirebaseConfigured
+    ? firebaseConfigError
+    : !isApiConfigured
+    ? apiConfigError
+    : null;
 
-  const mapAuthError = (err: unknown) => mapFirebaseAuthError(err);
+  const mapAuthError = (err: any): { message: string; unverified?: boolean } => {
+    const code = err?.code || '';
+    const raw = err?.message || 'Terjadi kesalahan autentikasi.';
+
+    if (
+      code === 'auth/email-not-verified' ||
+      raw.toLowerCase().includes('belum diverifikasi')
+    ) {
+      return {
+        message:
+          'Email Anda belum diverifikasi. Silakan buka kotak masuk email Anda (termasuk folder Spam) dan klik tautan verifikasi terlebih dahulu.',
+        unverified: true,
+      };
+    }
+
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found' ||
+      code === 'auth/invalid-login-credentials'
+    ) {
+      return {
+        message:
+          'Email atau kata sandi tidak cocok. Periksa kembali atau gunakan fitur Lupa Kata Sandi.',
+      };
+    }
+
+    if (code === 'auth/invalid-email') {
+      return { message: 'Format alamat email tidak valid.' };
+    }
+
+    if (code === 'auth/email-already-in-use') {
+      return {
+        message: 'Email ini sudah terdaftar. Silakan masuk menggunakan akun tersebut.',
+      };
+    }
+
+    if (code === 'auth/weak-password') {
+      return { message: 'Kata sandi terlalu lemah. Gunakan minimal 6 karakter.' };
+    }
+
+    if (code === 'auth/too-many-requests') {
+      return {
+        message: 'Terlalu banyak percobaan. Silakan tunggu beberapa saat sebelum mencoba lagi.',
+      };
+    }
+
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return { message: 'Login Google dibatalkan sebelum proses selesai.' };
+    }
+
+    if (code === 'auth/popup-blocked') {
+      return {
+        message: 'Popup Google Sign-In diblokir browser. Izinkan popup lalu coba lagi.',
+      };
+    }
+
+    if (code === 'auth/unauthorized-domain') {
+      return {
+        message:
+          'Domain situs ini belum terdaftar di Firebase Authorized Domains (Authentication > Settings).',
+      };
+    }
+
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        message:
+          'Metode autentikasi ini belum diaktifkan di Firebase Console > Authentication > Sign-in method.',
+      };
+    }
+
+    return { message: raw };
+  };
 
   const switchMode = (nextMode: 'login' | 'daftar' | 'lupa') => {
     setMode(nextMode);
