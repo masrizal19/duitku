@@ -15,7 +15,7 @@ import {
   signOut as firebaseSignOut,
   onAuthStateChanged,
 } from 'firebase/auth';
-import { auth, getFirebaseAuth, googleProvider } from '../lib/firebase';
+import { auth, getFirebaseAuth, googleProvider } from '../firebase';
 import { clearStoredApiToken } from '../lib/api';
 import { dbService } from './db';
 
@@ -86,26 +86,18 @@ function mapFirebaseUser(user: User): AuthUserInfo {
 }
 
 export const authService = {
-  // Sign in dengan Google via Firebase signInWithPopup + sinkronisasi profil ke cPanel MySQL API
+  // Sign in dengan Google via Firebase signInWithPopup (sinkronisasi profil ditangani non-blocking di App)
   async signInWithGoogle(): Promise<SignInResult> {
     const firebaseAuth = getFirebaseAuth();
     const credential = await signInWithPopup(firebaseAuth, googleProvider);
     const mapped = mapFirebaseUser(credential.user);
-
-    await dbService.initUserProfile(
-      mapped.uid,
-      mapped.email,
-      mapped.displayName,
-      mapped.photoURL,
-      { skipSeed: true }
-    );
 
     return {
       user: mapped,
     };
   },
 
-  // Sign in dengan Email & Password via Firebase Auth (blokir jika email belum diverifikasi) + sinkronisasi profil
+  // Sign in dengan Email & Password via Firebase Auth (blokir jika email belum diverifikasi)
   async signInWithEmail(email: string, password: string): Promise<SignInResult> {
     const firebaseAuth = getFirebaseAuth();
     const cleanEmail = email.trim().toLowerCase();
@@ -128,13 +120,6 @@ export const authService = {
     }
 
     const mapped = mapFirebaseUser(credential.user);
-    await dbService.initUserProfile(
-      mapped.uid,
-      mapped.email,
-      mapped.displayName,
-      mapped.photoURL,
-      { skipSeed: true }
-    );
 
     return {
       user: mapped,
